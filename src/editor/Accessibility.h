@@ -34,8 +34,8 @@ namespace likyu::editor
     class ToggleHandler final : public juce::AccessibilityHandler
     {
     public:
-        ToggleHandler (juce::Component& component, std::function<bool()> isOnIn, const std::function<void()>& press)
-            : juce::AccessibilityHandler (component, juce::AccessibilityRole::toggleButton,
+        ToggleHandler (juce::Component& owner, std::function<bool()> isOnIn, const std::function<void()>& press)
+            : juce::AccessibilityHandler (owner, juce::AccessibilityRole::toggleButton,
                                           juce::AccessibilityActions()
                                               .addAction (juce::AccessibilityActionType::press, press)
                                               .addAction (juce::AccessibilityActionType::toggle, press)),
