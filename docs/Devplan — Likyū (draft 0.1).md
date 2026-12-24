@@ -877,8 +877,10 @@ for.
 - **Three-platform CI** green before merge; pluginval at strictness 10, `auval` and the LV2
   validator from Phase 0 on.
 - **`lib/dsp` includes no JUCE header.** A check in the `pins` job greps for it.
-- **No allocation, lock, exception, syscall or log between `prepare` and `release`.** The
-  allocation counter and the RTSan job run on every test that calls `process`.
+- **No allocation, lock, exception, syscall or log between `prepare` and `release`.** RTSan
+  runs on every test of `lib/dsp` in CI. The allocation counter counts `operator new` everywhere,
+  and `malloc` on Linux and in Windows Debug; only the tests that read it are held to it, and
+  nothing checks the plugin shell for locks or syscalls (corrected 2026-12-24, after the audit).
 - **Block-size invariance** is re-run on every new mode: 1, 7, 64 and 4096 samples.
 - **Constant latency** is re-run on every new mode: reported equals measured, whatever the bands
   do.

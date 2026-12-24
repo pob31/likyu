@@ -15,7 +15,13 @@
 #            the two LV2 bundles through lilv and lv2lint, artefact.
 #   macos    the same, VST3 and AU; pluginval on the VST3, auval on the AU.
 #   windows  the same, VST3, on the VS 2026 image.
+#   oldest   Ubuntu 22.04, which the release's tarball is built on (release.yml): everything
+#            with our warnings as errors, the suites, then the tarball, whose script refuses a
+#            binary that needs a newer glibc, installed and listed by lilv.
 #   rtsan    lib/dsp and its suite alone under Clang's realtime sanitizer.
+#
+# Actions are pinned to commits: a tag can be moved to other code, a commit cannot. The tag
+# each was read from is beside it.
 #
 # Artefacts are unsigned. The installers, signing and notarisation are release.yml's.
 
@@ -36,7 +42,6 @@ permissions:
   contents: read
 
 env:
-  PLUGINVAL_URL: https://github.com/Tracktion/pluginval/releases/download/v1.0.4
   PLUGIN_DIR: src/shims/juce/likyu_plugin_artefacts/Release
   MONO_DIR: src/shims/juce/likyu_plugin_lv2_mono_artefacts/Release
   LV2_STEREO_URI: https://pixetbel.org/lv2/likyu/stereo
@@ -47,7 +52,7 @@ jobs:
     name: pins (no compiler)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
 
       - name: CLAUDE.md matches the PRD
         run: python3 scripts/check-claude-md.py
@@ -69,7 +74,7 @@ jobs:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 1G
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
         with:
           submodules: recursive
 
@@ -87,6 +92,9 @@ jobs:
           # lv2lint is not packaged on every Ubuntu; the step that runs it says so.
           sudo apt-get install -y --no-install-recommends lv2lint || echo "::notice::lv2lint is not packaged on this image"
 
+      - name: The licences installed with the plugins are JUCE's of this pin
+        run: python3 scripts/third-party-licences.py --check
+
       - name: Generate the fr_FR.UTF-8 locale
         run: |
           sudo locale-gen fr_FR.UTF-8
@@ -96,7 +104,7 @@ jobs:
         id: subs
         run: echo "juce=$(git rev-parse HEAD:ThirdParty/JUCE)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v5
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25  # v5
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-linux-${{ steps.subs.outputs.juce }}-${{ github.sha }}
@@ -155,10 +163,8 @@ jobs:
 
       - name: pluginval, strictness 10 (VST3)
         run: |
-          curl -sSL -o pluginval.zip "$PLUGINVAL_URL/pluginval_Linux.zip"
-          unzip -q pluginval.zip -d pluginval
-          chmod +x pluginval/pluginval
-          xvfb-run -a ./pluginval/pluginval --strictness-level 10 --validate-in-process \
+          PV="$(scripts/get-pluginval.sh pluginval)"
+          xvfb-run -a "$PV" --strictness-level 10 --validate-in-process \
             --timeout-ms 300000 --validate "build/ci-linux/$PLUGIN_DIR/VST3/Likyu.vst3"
 
       # The hard part: lilv, which every LV2 host on Linux is built on, finds both plugins
@@ -196,7 +202,7 @@ jobs:
             echo "::notice::lv2_validate not available"
           fi
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5
         with:
           name: likyu-linux-unsigned
           path: |
@@ -204,6 +210,50 @@ jobs:
             build/ci-linux/${{ env.PLUGIN_DIR }}/LV2/
             build/ci-linux/${{ env.MONO_DIR }}/LV2/
           if-no-files-found: error
+
+  oldest:
+    name: warnings as errors, and the tarball's floor (Ubuntu 22.04)
+    needs: pins
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config ninja-build locales \
+            libasound2-dev libjack-jackd2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev \
+            libxi-dev libxrandr-dev libxrender-dev libgl-dev \
+            lilv-utils lv2-dev
+          sudo locale-gen fr_FR.UTF-8
+          sudo update-locale
+
+      - name: Build everything, our warnings as errors (Debug)
+        run: |
+          set -euo pipefail
+          cmake --preset strict
+          cmake --build --preset strict-debug
+
+      - name: Test (Debug, C and fr_FR)
+        run: ctest --preset strict-debug
+
+      - name: Build, test and package as the release does (Release)
+        run: scripts/build-installer.sh
+
+      - name: Install from the tarball, and both LV2 listed by lilv
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/unpack"
+          tar -xzf installer/Output/Likyu-*-Linux-x86_64.tar.gz -C "$RUNNER_TEMP/unpack"
+          "$RUNNER_TEMP"/unpack/Likyu-*/install.sh --user
+          export LV2_PATH="$HOME/.lv2"
+          lv2ls | tee lv2ls.txt
+          grep -qx "$LV2_STEREO_URI" lv2ls.txt
+          grep -qx "$LV2_MONO_URI" lv2ls.txt
 
   macos:
     name: build + test + pluginval + auval (macOS)
@@ -213,7 +263,7 @@ jobs:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 1G
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
         with:
           submodules: recursive
 
@@ -224,7 +274,7 @@ jobs:
         id: subs
         run: echo "juce=$(git rev-parse HEAD:ThirdParty/JUCE)" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v5
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25  # v5
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-macos-${{ steps.subs.outputs.juce }}-${{ github.sha }}
@@ -267,9 +317,8 @@ jobs:
 
       - name: pluginval, strictness 10 (VST3)
         run: |
-          curl -sSL -o pluginval.zip "$PLUGINVAL_URL/pluginval_macOS.zip"
-          unzip -q pluginval.zip -d pluginval
-          ./pluginval/pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --validate-in-process \
+          PV="$(scripts/get-pluginval.sh pluginval)"
+          "$PV" --strictness-level 10 --validate-in-process \
             --timeout-ms 300000 --validate "build/ci-macos/$PLUGIN_DIR/VST3/Likyu.vst3"
 
       - name: auval (aufx Lkyu PxBl)
@@ -279,7 +328,7 @@ jobs:
           killall -9 AudioComponentRegistrar 2>/dev/null || true
           auval -v aufx Lkyu PxBl
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5
         with:
           name: likyu-macos-unsigned
           path: |
@@ -295,7 +344,7 @@ jobs:
     # windows-2025 is the VS 2026 image, the same deliberate pin as WFS-DIY and go.dot.
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
         with:
           submodules: recursive
 
@@ -339,12 +388,11 @@ jobs:
       - name: pluginval, strictness 10 (VST3)
         shell: bash
         run: |
-          curl -sSL -o pluginval.zip "$PLUGINVAL_URL/pluginval_Windows.zip"
-          unzip -q pluginval.zip -d pluginval
-          ./pluginval/pluginval.exe --strictness-level 10 --validate-in-process \
+          PV="$(scripts/get-pluginval.sh pluginval)"
+          "$PV" --strictness-level 10 --validate-in-process \
             --timeout-ms 300000 --validate "build/ci-windows/$PLUGIN_DIR/VST3/Likyu.vst3"
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5
         with:
           name: likyu-windows-unsigned
           path: |
@@ -359,7 +407,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # No JUCE in this job: doctest is the only submodule lib/dsp's suite needs.
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
 
       - name: Initialise doctest only
         run: git submodule update --init ThirdParty/doctest

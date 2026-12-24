@@ -21,6 +21,7 @@
 #   scripts/build-installer.sh                 everything
 #   scripts/build-installer.sh --skip-build    repackage the tree already built
 #   scripts/build-installer.sh --skip-tests    no suite (not for a release)
+#   scripts/build-installer.sh --no-package    build and suite only
 #
 # On macOS the build is universal and the suite runs twice: natively (the arm64 slice,
 # NEON) and under Rosetta (the x86_64 slice, which must report the scalar kernels, not
@@ -36,12 +37,13 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 export PATH="/opt/homebrew/bin:$PATH"
 
-SKIP_BUILD=0 SKIP_TESTS=0
+SKIP_BUILD=0 SKIP_TESTS=0 NO_PACKAGE=0
 for arg in "$@"; do
     case "$arg" in
         --skip-build) SKIP_BUILD=1 ;;
         --skip-tests) SKIP_TESTS=1 ;;
-        *) echo "usage: $0 [--skip-build] [--skip-tests]" >&2; exit 1 ;;
+        --no-package) NO_PACKAGE=1 ;;
+        *) echo "usage: $0 [--skip-build] [--skip-tests] [--no-package]" >&2; exit 1 ;;
     esac
 done
 
@@ -78,4 +80,4 @@ if [ "$SKIP_TESTS" = 0 ]; then
     fi
 fi
 
-bash "$PACKAGE"
+[ "$NO_PACKAGE" = 1 ] || bash "$PACKAGE"

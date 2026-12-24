@@ -73,6 +73,7 @@ cp -R "$STEREO/LV2/Likyu.lv2" "$MONO/LV2/Likyu-mono.lv2" "$WORK/root/lv2/"
 cp "$REPO/LICENSE" "$WORK/root/docs/LICENSE.txt"
 cp "$REPO/README.md" "$WORK/root/docs/README.md"
 cp "$REPO/THIRD_PARTY_NOTICES.md" "$WORK/root/docs/THIRD_PARTY_NOTICES.md"
+cp "$REPO/THIRD_PARTY_LICENCES.txt" "$WORK/root/docs/THIRD_PARTY_LICENCES.txt"
 cp "$REPO/LICENSE" "$WORK/resources/LICENSE.txt"
 # codesign refuses a bundle with extended attributes ("detritus not allowed").
 xattr -cr "$WORK/root"

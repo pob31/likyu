@@ -15,8 +15,9 @@
 <#
     The Windows installer, from a clean checkout to installer\Output\ (devplan, Phase 7):
     configure the release-windows preset, build the plugins and lib/dsp's suite in
-    Release, run the suite, compile installer\likyu.iss with Inno Setup 6, and write the
-    installer's SHA-256 beside it. The same script runs in .github/workflows/release.yml.
+    Release, run the suite, check that the binaries import no DLL that neither Windows nor the
+    installer brings, compile installer\likyu.iss with Inno Setup 6 around Visual Studio's own
+    vc_redist.x64.exe, and write the installer's SHA-256 beside it. The same script runs in .github/workflows/release.yml.
 
       scripts\build-installer.ps1              everything
       scripts\build-installer.ps1 -SkipBuild   repackage the tree already built
@@ -85,7 +86,40 @@ foreach ($bundle in @('likyu_plugin_artefacts\Release\VST3\Likyu.vst3',
     if (-not (Test-Path (Join-Path $buildDir $bundle))) { throw "not built: $bundle" }
 }
 
-Invoke-Checked $iscc @('/Q', "/DLikyuVersion=$version", "/DBuildDir=$buildDir", (Join-Path $repo 'installer\likyu.iss'))
+# The Visual C++ runtime of the toolset, and dumpbin, from the newest Visual Studio, which is
+# the one CMake builds with.
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+$vs = & $vswhere -latest -products '*' -property installationPath
+$redist = Get-ChildItem (Join-Path $vs 'VC\Redist\MSVC') -Directory |
+    Where-Object { $_.Name -match '^\d+(\.\d+)+$' -and (Test-Path (Join-Path $_.FullName 'vc_redist.x64.exe')) } |
+    Sort-Object { [version] $_.Name } | Select-Object -Last 1
+if (-not $redist) { throw "no vc_redist.x64.exe under $vs\VC\Redist\MSVC" }
+$vc = [version] $redist.Name
+$vcRedist = Join-Path $redist.FullName 'vc_redist.x64.exe'
+if ((Get-AuthenticodeSignature $vcRedist).SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw "not signed by Microsoft: $vcRedist" }
+Write-Host "==> Visual C++ runtime $vc"
+
+# What the plugins import: Windows's own, by name, and the runtime the installer carries. This
+# machine has everything, so a load here proves nothing about a clean one.
+$fromWindows = @('advapi32', 'comctl32', 'comdlg32', 'd2d1', 'd3d11', 'dbghelp', 'dcomp', 'dwmapi', 'dwrite', 'dxgi',
+                 'gdi32', 'imm32', 'kernel32', 'ole32', 'oleaut32', 'shell32', 'shlwapi', 'user32', 'version',
+                 'wininet', 'winmm', 'ws2_32')
+$fromRedist = @('msvcp140', 'vcruntime140', 'vcruntime140_1')
+$dumpbin = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Directory | Sort-Object { [version] $_.Name } |
+    Select-Object -Last 1 | ForEach-Object { Join-Path $_.FullName 'bin\Hostx64\x64\dumpbin.exe' }
+foreach ($binary in @('likyu_plugin_artefacts\Release\VST3\Likyu.vst3\Contents\x86_64-win\Likyu.vst3',
+                      'likyu_plugin_artefacts\Release\LV2\Likyu.lv2\Likyu.dll',
+                      'likyu_plugin_lv2_mono_artefacts\Release\LV2\Likyu-mono.lv2\Likyu-mono.dll')) {
+    $imports = & $dumpbin /nologo /dependents (Join-Path $buildDir $binary) |
+        ForEach-Object { if ($_ -match '^\s+(\S+)\.dll\s*$') { $Matches[1].ToLower() } }
+    if ($LASTEXITCODE -ne 0 -or -not $imports) { throw "dumpbin said nothing of $binary" }
+    $unknown = $imports | Where-Object { $_ -notlike 'api-ms-win-*' -and $_ -notin $fromWindows -and $_ -notin $fromRedist }
+    if ($unknown) { throw "$binary imports $($unknown -join ', '), which neither Windows nor the installer brings" }
+    Write-Host "    $(Split-Path -Leaf $binary): $($imports.Count) imports, all of Windows or the runtime"
+}
+
+Invoke-Checked $iscc @('/Q', "/DLikyuVersion=$version", "/DBuildDir=$buildDir", "/DVcRedist=$vcRedist",
+    "/DVcMajor=$($vc.Major)", "/DVcMinor=$($vc.Minor)", "/DVcBuild=$($vc.Build)", (Join-Path $repo 'installer\likyu.iss'))
 
 $exe = Join-Path $repo "installer\Output\Likyu-$version-Windows-x64-Setup.exe"
 if (-not (Test-Path $exe)) { throw "ISCC produced no $exe" }

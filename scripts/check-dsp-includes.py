@@ -33,6 +33,9 @@ The rule, per #include line:
                 it is in INTRINSICS.
   <dsp/...>     a file that exists under lib/dsp/.
   "..."         a file that exists beside the including file or under lib/dsp/.
+Either of the last two must stay inside lib/dsp/ once its `..` are followed, and
+a line that includes anything else (a macro, `#include_next`) is refused, since
+nothing here can say what it brings.
 """
 
 import re
@@ -45,8 +48,14 @@ DSP_ROOT = REPO_ROOT / "lib" / "dsp"
 # Not standard, and needed: flush-to-zero (Phase 2) and the SIMD lanes (Phase 7).
 INTRINSICS = {"immintrin.h", "xmmintrin.h", "pmmintrin.h", "emmintrin.h", "arm_neon.h"}
 
-INCLUDE_RE = re.compile(r'^\s*#\s*include\s*([<"])([^>"]+)[>"]')
+ANY_INCLUDE_RE = re.compile(r"^\s*(?:#|%:|\?\?=)\s*(?:include|import)")
+INCLUDE_RE = re.compile(r'^\s*#\s*include\s*(?:(<)([^>"]+)>|(")([^>"]+)")')
 STANDARD_RE = re.compile(r"^[a-z0-9_]+$")
+
+
+def is_ours(path: Path) -> bool:
+    """An existing file that is inside lib/dsp, wherever its `..` lead."""
+    return path.is_file() and path.resolve().is_relative_to(DSP_ROOT)
 
 
 def main() -> int:
@@ -61,16 +70,19 @@ def main() -> int:
             continue
         rel = path.relative_to(REPO_ROOT).as_posix()
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            match = INCLUDE_RE.match(line)
-            if not match:
+            if not ANY_INCLUDE_RE.match(line):
                 continue
             checked += 1
-            bracket, name = match.groups()
+            match = INCLUDE_RE.match(line)
+            if not match:
+                failures.append(f"{rel}:{number}: {line.strip()}")
+                continue
+            bracket, name = [g for g in match.groups() if g is not None]
             if bracket == "<":
                 ok = bool(STANDARD_RE.match(name)) or name in INTRINSICS \
-                    or (name.startswith("dsp/") and (DSP_ROOT / name).is_file())
+                    or (name.startswith("dsp/") and is_ours(DSP_ROOT / name))
             else:
-                ok = (path.parent / name).is_file() or (DSP_ROOT / name).is_file()
+                ok = is_ours(path.parent / name) or is_ours(DSP_ROOT / name)
             if not ok:
                 failures.append(f"{rel}:{number}: {line.strip()}")
 

@@ -59,15 +59,9 @@ if [ "$OS" = Darwin ]; then
   # The AU registrar and pluginval both want the bundle signed as a whole; JUCE's CMake
   # under Ninja does not do it (OSCQuery plugin, Phase 1).
   codesign --force --deep -s - "$VST" "$ART/AU/Likyu.component"
-  curl -sSL -o ../pluginval/pv.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
-  unzip -q ../pluginval/pv.zip -d ../pluginval
-  PV=../pluginval/pluginval.app/Contents/MacOS/pluginval
   lipo -archs "$VST/Contents/MacOS/Likyu"
-else
-  curl -sSL -o ../pluginval/pv.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip
-  unzip -q ../pluginval/pv.zip -d ../pluginval
-  PV=../pluginval/pluginval; chmod +x $PV
 fi
+PV="$(scripts/get-pluginval.sh ../pluginval)" || exit 1
 EXTRA=""
 if [ "$OS" != Darwin ] && [ -z "${DISPLAY:-}" ]; then
   if command -v xvfb-run >/dev/null; then PVRUN="xvfb-run -a"; else PVRUN=""; EXTRA="--skip-gui-tests"; echo "(no DISPLAY and no xvfb: --skip-gui-tests)"; fi

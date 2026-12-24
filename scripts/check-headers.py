@@ -19,7 +19,8 @@
 """GPL headers on every source file of this repository.
 
 Produces: nothing. Exits 0 when every tracked source file carries the SPDX line
-         and either this project's header or an `Origin:` line, 1 otherwise.
+         and either this project's header, its copyright line included, or an
+         `Origin:` line; 1 otherwise.
 Usage:   python3 scripts/check-headers.py
 Needs:   python3 and git.
 
@@ -41,6 +42,7 @@ SOURCE_NAMES = {"CMakeLists.txt"}
 
 SPDX = "SPDX-License-Identifier: GPL-3.0-or-later"
 OURS = "This file is part of Likyu"
+COPYRIGHT = "Copyright (C) 2026 Pierre-Olivier Boulant"
 ORIGIN = "Origin:"
 
 HEADER_LINES = 30
@@ -77,6 +79,8 @@ def main() -> int:
             failures.append(f"{rel}: no '{SPDX}' in its first {HEADER_LINES} lines")
         elif OURS not in head and ORIGIN not in head:
             failures.append(f"{rel}: neither this project's header nor an 'Origin:' line")
+        elif ORIGIN not in head and COPYRIGHT not in {line.lstrip(" ;#/*").rstrip() for line in head.splitlines()}:
+            failures.append(f"{rel}: no line reading '{COPYRIGHT}'")
 
     if failures:
         print("\ncheck-headers: FAILED\n")

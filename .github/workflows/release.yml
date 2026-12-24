@@ -30,6 +30,12 @@
 # strictness 10, auval, lilv), and on Windows and Linux uninstalls and checks that nothing
 # is left.
 #
+# WHAT RUNS BESIDE THE CREDENTIALS. Actions are pinned to commits, the tag each was read from
+# beside it. The notary key and the signing keychain are there for the packaging step alone
+# and deleted right after it. Each installer is uploaded before anything downloaded is run
+# on it (pluginval, held to its hash by scripts/get-pluginval.sh); a validation that fails
+# still fails the job, and the draft needs all three.
+#
 # Run by hand (Actions → Release → Run workflow) for the installers as artefacts, with no
 # release; push a tag v<version> for the draft.
 
@@ -48,7 +54,6 @@ permissions:
   contents: read
 
 env:
-  PLUGINVAL_URL: https://github.com/Tracktion/pluginval/releases/download/v1.0.4
   LV2_STEREO_URI: https://pixetbel.org/lv2/likyu/stereo
   LV2_MONO_URI: https://pixetbel.org/lv2/likyu/mono
 
@@ -59,7 +64,7 @@ jobs:
     outputs:
       version: ${{ steps.read.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
       - id: read
         run: |
           VERSION="$(sed -nE 's/^project\(likyu VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)"
@@ -78,12 +83,10 @@ jobs:
     environment: Likyu
     timeout-minutes: 180
     env:
-      NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
-      NOTARY_API_ISSUER: ${{ secrets.NOTARY_API_ISSUER }}
       LIKYU_X86_64_SUITE: required
       PKG: installer/Output/Likyu-${{ needs.version.outputs.version }}-macOS.pkg
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
         with:
           submodules: recursive
 
@@ -95,17 +98,10 @@ jobs:
         run: softwareupdate --install-rosetta --agree-to-license || true
 
       - name: Import Developer ID signing certificate
-        uses: apple-actions/import-codesign-certs@v6
+        uses: apple-actions/import-codesign-certs@fe74d46e82474f87e1ba79832ad28a4013d0e33a  # v6
         with:
           p12-file-base64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           p12-password: ${{ secrets.MACOS_CERT_PASSWORD }}
-
-      - name: Materialise the App Store Connect API key
-        run: |
-          mkdir -p "$RUNNER_TEMP/notary"
-          KEY="$RUNNER_TEMP/notary/AuthKey.p8"
-          echo "${{ secrets.NOTARY_API_KEY_BASE64 }}" | base64 --decode > "$KEY"
-          echo "NOTARY_API_KEY=$KEY" >> "$GITHUB_ENV"
 
       - name: Resolve signing identities
         run: |
@@ -117,8 +113,38 @@ jobs:
           echo "CODESIGN_IDENTITY_APP=$APP_ID" >> "$GITHUB_ENV"
           echo "CODESIGN_IDENTITY_INSTALL=$INST_ID" >> "$GITHUB_ENV"
 
-      - name: Build, test both slices, package, sign, notarise, staple
-        run: scripts/build-installer.sh
+      # The build first, with no credential in its environment but the keychain.
+      - name: Build, and test both slices
+        run: scripts/build-installer.sh --no-package
+
+      - name: Package, sign, notarise, staple
+        env:
+          NOTARY_API_KEY_BASE64: ${{ secrets.NOTARY_API_KEY_BASE64 }}
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER: ${{ secrets.NOTARY_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          export NOTARY_API_KEY="$RUNNER_TEMP/notary/AuthKey.p8"
+          trap 'rm -rf "$RUNNER_TEMP/notary"' EXIT
+          mkdir -p "$RUNNER_TEMP/notary"
+          (umask 077; printf '%s' "$NOTARY_API_KEY_BASE64" | base64 --decode > "$NOTARY_API_KEY")
+          scripts/build-installer.sh --skip-build --skip-tests
+
+      # The action's own keychain. Its clean-up at the end of the job finds nothing left.
+      - name: Delete the signing keychain
+        if: always()
+        run: |
+          security delete-keychain signing_temp.keychain
+          if security find-identity -v | grep 'Developer ID'; then
+            echo "::error::a signing identity is still there"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5
+        with:
+          name: likyu-macos
+          path: installer/Output/Likyu-*-macOS.pkg*
+          if-no-files-found: error
 
       - name: The pkg's signature and Gatekeeper
         run: |
@@ -146,9 +172,8 @@ jobs:
 
       - name: pluginval, strictness 10 (installed VST3)
         run: |
-          curl -sSL -o pluginval.zip "$PLUGINVAL_URL/pluginval_macOS.zip"
-          unzip -q pluginval.zip -d pluginval
-          ./pluginval/pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --validate-in-process \
+          PV="$(scripts/get-pluginval.sh pluginval)"
+          "$PV" --strictness-level 10 --validate-in-process \
             --timeout-ms 300000 --validate /Library/Audio/Plug-Ins/VST3/Likyu.vst3
 
       - name: auval (installed AU, arm64)
@@ -171,12 +196,6 @@ jobs:
           grep -qx "$LV2_MONO_URI" lv2ls.txt
           lv2info "$LV2_MONO_URI" | head -20
 
-      - uses: actions/upload-artifact@v5
-        with:
-          name: likyu-macos
-          path: installer/Output/Likyu-*-macOS.pkg*
-          if-no-files-found: error
-
   windows:
     name: Windows installer (unsigned)
     needs: version
@@ -186,16 +205,24 @@ jobs:
     env:
       SETUP: installer\Output\Likyu-${{ needs.version.outputs.version }}-Windows-x64-Setup.exe
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
         with:
           submodules: recursive
 
       - name: Install Inno Setup
-        run: choco install innosetup -y --no-progress
+        run: |
+          choco install innosetup --version=6.7.1 --allow-downgrade -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "choco exited $LASTEXITCODE" }
 
       - name: Build, test, package
         shell: pwsh
         run: scripts\build-installer.ps1
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5
+        with:
+          name: likyu-windows
+          path: installer/Output/Likyu-*-Windows-x64-Setup.exe*
+          if-no-files-found: error
 
       - name: Install, silently
         shell: pwsh
@@ -214,9 +241,8 @@ jobs:
       - name: pluginval, strictness 10 (installed VST3)
         shell: bash
         run: |
-          curl -sSL -o pluginval.zip "$PLUGINVAL_URL/pluginval_Windows.zip"
-          unzip -q pluginval.zip -d pluginval
-          ./pluginval/pluginval.exe --strictness-level 10 --validate-in-process \
+          PV="$(scripts/get-pluginval.sh pluginval)"
+          "$PV" --strictness-level 10 --validate-in-process \
             --timeout-ms 300000 --validate "C:/Program Files/Common Files/VST3/Likyu.vst3"
 
       # The uninstaller hands over to a copy of itself and returns at once: wait for the
@@ -232,21 +258,17 @@ jobs:
           if ($still) { throw "left after uninstall: $($still -join ', ')" }
           Write-Host 'uninstalled, nothing left'
 
-      - uses: actions/upload-artifact@v5
-        with:
-          name: likyu-windows
-          path: installer/Output/Likyu-*-Windows-x64-Setup.exe*
-          if-no-files-found: error
-
   linux:
     name: Linux tarball
     needs: version
-    runs-on: ubuntu-latest
+    # The oldest system the tarball is for, and never `latest`: a binary asks for the glibc
+    # it was linked with (installer/build-tarball-linux.sh, which checks it).
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     env:
       STEM: Likyu-${{ needs.version.outputs.version }}-Linux-x86_64
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
         with:
           submodules: recursive
 
@@ -264,6 +286,12 @@ jobs:
       - name: Build, test, package
         run: scripts/build-installer.sh
 
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5
+        with:
+          name: likyu-linux
+          path: installer/Output/Likyu-*-Linux-x86_64.tar.gz*
+          if-no-files-found: error
+
       - name: Install, for this user, from the tarball alone
         run: |
           set -euo pipefail
@@ -274,10 +302,8 @@ jobs:
 
       - name: pluginval, strictness 10 (installed VST3)
         run: |
-          curl -sSL -o pluginval.zip "$PLUGINVAL_URL/pluginval_Linux.zip"
-          unzip -q pluginval.zip -d pluginval
-          chmod +x pluginval/pluginval
-          xvfb-run -a ./pluginval/pluginval --strictness-level 10 --validate-in-process \
+          PV="$(scripts/get-pluginval.sh pluginval)"
+          xvfb-run -a "$PV" --strictness-level 10 --validate-in-process \
             --timeout-ms 300000 --validate ~/.vst3/Likyu.vst3
 
       - name: LV2, both installed bundles listed and read by lilv
@@ -297,12 +323,6 @@ jobs:
             [ ! -e "$d" ] || { echo "::error::left after uninstall: $d"; exit 1; }
           done
 
-      - uses: actions/upload-artifact@v5
-        with:
-          name: likyu-linux
-          path: installer/Output/Likyu-*-Linux-x86_64.tar.gz*
-          if-no-files-found: error
-
   release:
     name: draft release
     if: github.ref_type == 'tag'
@@ -311,7 +331,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0  # v5
         with:
           path: dist
           merge-multiple: true
@@ -319,7 +339,7 @@ jobs:
       - name: Checksums agree with the files
         run: cd dist && sha256sum -c ./*.sha256
 
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3  # v3
         with:
           tag_name: ${{ github.ref_name }}
           name: Likyu ${{ needs.version.outputs.version }}
@@ -337,6 +357,6 @@ jobs:
             | macOS 11+, Apple silicon and Intel | `Likyu-${{ needs.version.outputs.version }}-macOS.pkg` (signed and notarised) |
             | Linux x86-64 | `Likyu-${{ needs.version.outputs.version }}-Linux-x86_64.tar.gz` (`./install.sh --user`) |
 
-            On Windows and Linux the plugin needs an x86-64 processor with AVX2 and FMA (Intel from 2013, AMD from 2015). Checksums are in the `.sha256` files.
+            On Windows and Linux the plugin needs an x86-64 processor with AVX2 and FMA (Intel from 2013, AMD from 2015). On Linux it needs glibc 2.35 or later (Ubuntu 22.04, Debian 12); on Windows the installer brings Microsoft's Visual C++ runtime when it is missing. Checksums are in the `.sha256` files.
 
             **A pre-release.** The parameter IDs are not frozen yet, so a session saved with this version may not load in a later one. The listening passes are still to come.

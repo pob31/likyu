@@ -17,11 +17,14 @@
 ;   Installs   Likyu.vst3                     to  C:\Program Files\Common Files\VST3\
 ;              Likyu.lv2, Likyu-mono.lv2      to  C:\Program Files\Common Files\LV2\
 ;              LICENSE, README, notices       to  C:\Program Files\Pix et Bel\Likyu\
+;   Runs       vc_redist.x64.exe, Microsoft's, when the Visual C++ runtime the plugins
+;              load is missing or older than the one they were built with
 ;
 ; Compiled by scripts/build-installer.ps1, which passes what this file must not hold a
 ; second copy of:
 ;
-;   ISCC /DLikyuVersion=<project VERSION> [/DBuildDir=<…\src\shims\juce>] installer\likyu.iss
+;   ISCC /DLikyuVersion=<project VERSION> /DVcRedist=<…\vc_redist.x64.exe>
+;        /DVcMajor=14 /DVcMinor=<n> /DVcBuild=<n> [/DBuildDir=<…\src\shims\juce>] installer\likyu.iss
 ;
 ; BuildDir defaults to the release-windows preset's tree. Output: installer\Output\.
 ;
@@ -30,6 +33,9 @@
 
 #ifndef LikyuVersion
   #error Pass /DLikyuVersion=<x.y.z>: the version is CMakeLists.txt's project(VERSION), never written here.
+#endif
+#ifndef VcRedist
+  #error Pass /DVcRedist=<path of vc_redist.x64.exe> and its version: scripts/build-installer.ps1 finds it.
 #endif
 #ifndef BuildDir
   #define BuildDir "..\build\release-windows\src\shims\juce"
@@ -79,6 +85,11 @@ french.CompLv2=Plugins LV2 (Likyu, stéréo, et Likyu mono)
 english.NoAvx2=Windows reports that this processor has no AVX2.%n%nLikyu is built for an x86-64 processor with AVX2 and FMA (Intel from 2013, AMD from 2015). On a processor without them it would stop the host that loads it.%n%nInstall anyway? Choose Yes only if you know this processor has AVX2.
 french.NoAvx2=Windows indique que ce processeur n'a pas l'AVX2.%n%nLikyu est compilé pour un processeur x86-64 avec AVX2 et FMA (Intel depuis 2013, AMD depuis 2015). Sur un processeur qui ne les a pas, il arrêterait l'hôte qui le charge.%n%nInstaller quand même ? Ne choisissez Oui que si vous savez que ce processeur a l'AVX2.
 
+english.VcRuntime=Installing the Microsoft Visual C++ runtime...
+french.VcRuntime=Installation du runtime Microsoft Visual C++...
+english.VcFailed=The Microsoft Visual C++ runtime, which Likyu needs, could not be installed (code %1). Install it from https://aka.ms/vc14/vc_redist.x64.exe, then run this installer again.
+french.VcFailed=Le runtime Microsoft Visual C++, dont Likyu a besoin, n'a pas pu être installé (code %1). Installez-le depuis https://aka.ms/vc14/vc_redist.x64.exe, puis relancez cet installateur.
+
 [Types]
 Name: "full";   Description: "{code:FullTypeName}"
 Name: "custom"; Description: "{code:CustomTypeName}"; Flags: iscustom
@@ -102,6 +113,10 @@ Source: "{#Mono}\LV2\Likyu-mono.lv2\*"; DestDir: "{commoncf64}\LV2\Likyu-mono.lv
 Source: "..\LICENSE";                DestDir: "{app}"; DestName: "LICENSE.txt";             Flags: ignoreversion
 Source: "..\README.md";              DestDir: "{app}"; DestName: "README.txt";              Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; DestName: "THIRD_PARTY_NOTICES.txt"; Flags: ignoreversion
+Source: "..\THIRD_PARTY_LICENCES.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+; Unpacked by the code below, and only when it is to be run.
+Source: "{#VcRedist}"; DestName: "vc_redist.x64.exe"; Flags: dontcopy noencryption
 
 [Code]
 const
@@ -129,4 +144,46 @@ begin
   Result := True;
   if not IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) then
     Result := SuppressibleMsgBox(CustomMessage('NoAvx2'), mbError, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
+end;
+
+{ Microsoft's record of the runtime installed, which its own installer writes. }
+function VcRuntimeIsCurrent(): Boolean;
+var
+  Installed, Major, Minor, Build: Cardinal;
+  Key: String;
+begin
+  Key := 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64';
+  Result := RegQueryDWordValue(HKLM64, Key, 'Installed', Installed) and (Installed = 1)
+        and RegQueryDWordValue(HKLM64, Key, 'Major', Major)
+        and RegQueryDWordValue(HKLM64, Key, 'Minor', Minor)
+        and RegQueryDWordValue(HKLM64, Key, 'Bld', Build)
+        and ((Major > {#VcMajor}) or ((Major = {#VcMajor})
+             and ((Minor > {#VcMinor}) or ((Minor = {#VcMinor}) and (Build >= {#VcBuild})))));
+end;
+
+{ Before any file of ours: without the runtime a host cannot load the plugins, and says
+  no more than that the scan failed. 3010 and 1641 ask for a restart, 1638 is a newer
+  runtime already there: the plugins load after each. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  if VcRuntimeIsCurrent() then
+  begin
+    Log('The Visual C++ runtime is there, {#VcMajor}.{#VcMinor}.{#VcBuild} or later.');
+    Exit;
+  end;
+
+  Log('The Visual C++ runtime is missing or older than {#VcMajor}.{#VcMinor}.{#VcBuild}: installing it.');
+  WizardForm.PreparingLabel.Caption := CustomMessage('VcRuntime');
+  WizardForm.PreparingLabel.Visible := True;
+  ExtractTemporaryFile('vc_redist.x64.exe');
+  if not Exec(ExpandConstant('{tmp}\vc_redist.x64.exe'), '/install /quiet /norestart', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Result := FmtMessage(CustomMessage('VcFailed'), [IntToStr(Code)])
+  else if (Code = 3010) or (Code = 1641) then
+    NeedsRestart := False
+  else if (Code <> 0) and (Code <> 1638) then
+    Result := FmtMessage(CustomMessage('VcFailed'), [IntToStr(Code)]);
+  Log('vc_redist.x64.exe: ' + IntToStr(Code));
 end;
