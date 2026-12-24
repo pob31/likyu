@@ -233,6 +233,14 @@
       }
     },
     {
+      "name": "strict-debug",
+      "configurePreset": "strict",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
       "name": "vs-debug",
       "configurePreset": "vs",
       "configuration": "Debug",
