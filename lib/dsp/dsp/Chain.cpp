@@ -17,6 +17,7 @@
 #include "Chain.h"
 
 #include <cmath>
+#include <limits>
 
 namespace likyu::dsp
 {
@@ -29,6 +30,18 @@ namespace likyu::dsp
         {
             if (! std::isfinite (state) || std::abs (state) < detectorSnapThreshold)
                 state = 0.0f;
+        }
+
+        /** A channel's two filter states where a control step ends: each that
+            has decayed to nothing is 0, and both are 0 when either is not
+            finite, so that one bad input sample is heard for a control step
+            and not until the next reset. tickAcross does the same in lanes. */
+        void settle (double& x1, double& x2) noexcept
+        {
+            // False for a NaN, and for an infinity, which the sum keeps.
+            const auto finite = std::abs (x1) + std::abs (x2) < std::numeric_limits<double>::infinity();
+            x1 = ! finite || std::abs (x1) < stateSnapThreshold ? 0.0 : x1;
+            x2 = ! finite || std::abs (x2) < stateSnapThreshold ? 0.0 : x2;
         }
 
         /** Room for the lanes of one band: as many as channels, and at least one. */
@@ -109,7 +122,8 @@ namespace likyu::dsp
                                       const StretchCoefficients& k, std::uint32_t skip, bool stepEnds) noexcept
         {
             constexpr int width = V::lanes;
-            V x1[G], x2[G];
+            constexpr auto groups = static_cast<std::size_t> (G);
+            V x1[groups], x2[groups];
 
             for (int g = 0; g < G; ++g)
             {
@@ -139,13 +153,17 @@ namespace likyu::dsp
             }
 
             const auto zero = splat<V> (0.0), threshold = splat<V> (stateSnapThreshold);
+            const auto infinity = splat<V> (std::numeric_limits<double>::infinity());
 
             for (int g = 0; g < G; ++g)
             {
                 if (stepEnds)
                 {
-                    x1[g] = select (less (absLanes (x1[g]), threshold), zero, x1[g]);
-                    x2[g] = select (less (absLanes (x2[g]), threshold), zero, x2[g]);
+                    // `settle`, a lane at a time.
+                    const auto size1 = absLanes (x1[g]), size2 = absLanes (x2[g]);
+                    const auto finite = less (size1 + size2, infinity);
+                    x1[g] = select (finite, select (less (size1, threshold), zero, x1[g]), zero);
+                    x2[g] = select (finite, select (less (size2, threshold), zero, x2[g]), zero);
                 }
 
                 x1[g].store (state1 + g * width);
@@ -193,10 +211,7 @@ namespace likyu::dsp
                     tickOrAdvance<Constant> (work + c, stride, n, x1, x2, k, skip);
 
                     if (stepEnds)
-                    {
-                        x1 = std::abs (x1) < stateSnapThreshold ? 0.0 : x1;
-                        x2 = std::abs (x2) < stateSnapThreshold ? 0.0 : x2;
-                    }
+                        settle (x1, x2);
 
                     state1[c] = x1;
                     state2[c] = x2;
@@ -978,8 +993,13 @@ namespace likyu::dsp
 
                 for (int m = 0; m < size; ++m)
                 {
-                    auto& f = laneFrequencies[static_cast<std::size_t> (group[static_cast<std::size_t> (m)].state - trackers.data())];
-                    f.logHz = group[static_cast<std::size_t> (m)].state->output;
+                    const auto& member = group[static_cast<std::size_t> (m)];
+
+                    if (stepEnds)
+                        member.computer->recover (*member.state);
+
+                    auto& f = laneFrequencies[static_cast<std::size_t> (member.state - trackers.data())];
+                    f.logHz = member.state->output;
                     f.hasOutput = true;
                 }
             }
@@ -1053,7 +1073,14 @@ namespace likyu::dsp
 
                     if (best >= 0)
                     {
-                        const auto currentFree = ! claimed[static_cast<std::size_t> (current)] && inRange (current);
+                        /*  Its own region counts as in the range when its centre is, or
+                            when the estimate itself lies strictly inside: a component
+                            between the last centre and Low or High is in the range too,
+                            and a tracker sent away from it at every grid point never
+                            locked. One pressed against Low or High is drawn by something
+                            outside, and is placed again. */
+                        const auto within = inRange (current) || (s.estimate > step.low && s.estimate < step.high);
+                        const auto currentFree = ! claimed[static_cast<std::size_t> (current)] && within;
                         const auto stay = currentFree
                                           && static_cast<double> (bank.levelDb (current)) + seedHysteresisDb >= static_cast<double> (bestLevel);
 
@@ -1346,13 +1373,8 @@ namespace likyu::dsp
         const auto leftOut = band.activeShape().leftOut;
         const auto applies = [leftOut] (int c) noexcept { return ((leftOut >> c) & 1u) == 0; };
 
-        // At the end of a control step, a state that has decayed to nothing is nothing.
+        // Where a control step ends, the states are settled.
         const auto stepEnds = position + n == controlStep;
-        const auto snap = [stepEnds] (double& state) noexcept
-        {
-            if (stepEnds && std::abs (state) < stateSnapThreshold)
-                state = 0.0;
-        };
 
         // The channels the band applies to, in order, for the runs across channels.
         std::array<std::uint8_t, maxChannels> applied {};
@@ -1392,8 +1414,9 @@ namespace likyu::dsp
                             touched[static_cast<std::size_t> (c)] |= all;
                         }
 
-                        snap (x1);
-                        snap (x2);
+                        if (stepEnds)
+                            settle (x1, x2);
+
                         s1[c] = x1;
                         s2[c] = x2;
                     }

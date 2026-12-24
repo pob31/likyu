@@ -197,9 +197,11 @@ namespace likyu::dsp
         static_assert (V::lanes == DetectorLanes::lanes);
         using Mask = typename V::Mask;
 
+        constexpr auto size = static_cast<std::size_t> (S);
         const auto two = splat<V> (2.0), zero = splat<V> (0.0);
-        V a1[S], a2[S], a3[S], k[S], kSquared[S], release[S], start1[S], start2[S], startPeak[S], x1[S], x2[S], p[S];
-        Mask bandPass[S], highPass[S], active[S];
+        V a1[size], a2[size], a3[size], k[size], kSquared[size], release[size], start1[size], start2[size], startPeak[size],
+          x1[size], x2[size], p[size];
+        Mask bandPass[size], highPass[size], active[size];
 
         for (int s = 0; s < S; ++s)
         {

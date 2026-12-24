@@ -284,6 +284,15 @@ namespace likyu::dsp
             if (audio == nullptr || used <= 0 || numSamples <= 0)
                 return;
 
+            /*  Each sample type has its line, and only the one in use is written:
+                at a change of type the other holds what was played when it was
+                last used, which must not be heard again. */
+            if (constexpr auto isDouble = std::is_same_v<Sample, double>; isDouble != lastWasDouble)
+            {
+                lastWasDouble = isDouble;
+                line<Sample>().reset();
+            }
+
             sidechainNow = key.sidechain != nullptr ? std::clamp (key.sidechainChannels, 0, maxSidechainChannels) : 0;
 
             for (int done = 0; done < numSamples;)
@@ -515,6 +524,7 @@ namespace likyu::dsp
 
         Lookahead<float> lineFloat;
         Lookahead<double> lineDouble;
+        bool lastWasDouble = false;     // the sample type of the last process()
         int pendingLookahead = 0;
         bool lookaheadPending = false;
 

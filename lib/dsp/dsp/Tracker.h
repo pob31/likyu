@@ -274,8 +274,11 @@ namespace likyu::dsp
 
         const TrackerStep& current() const noexcept     { return now; }
 
-        /** At a grid point, for one lane: the confidence's smoothing from the
-            estimate there, and a fresh tracker put at rest. */
+        /** At a grid point, for one lane: a fresh tracker put at rest, the
+            output of one at rest kept on a rest that moves (so the band
+            follows its own Frequency as a Fixed band does), the estimate
+            inside a range that may have moved, whatever the phase, and the
+            confidence's smoothing from the estimate there. */
         void beginStep (TrackerState& s) const noexcept
         {
             if (s.fresh)
@@ -284,6 +287,12 @@ namespace likyu::dsp
                 s.estimate = s.output = now.rest;
                 s.atRest = true;
             }
+            else if (s.atRest)
+            {
+                s.output = now.rest;
+            }
+
+            s.estimate = std::clamp (s.estimate, now.low, now.high);
 
             const auto hz = warp.clamp (pow2 (s.estimate));
             const auto seconds = std::max (confidencePeriods / hz, confidenceMinMs * 0.001);
@@ -400,7 +409,9 @@ namespace likyu::dsp
             if (released || (s.phase == TrackPhase::locked && ! s.jumping))
             {
                 const auto gradient = static_cast<double> (e * q) / static_cast<double> (mulAdd (bp, bp, q * q) + trackerEpsilon);
-                s.estimate = std::clamp (mulAdd (-now.mu, gradient, s.estimate), now.low, now.high);
+
+                // In this order a gradient that is not a number gives High, never a NaN.
+                s.estimate = std::max (now.low, std::min (now.high, mulAdd (-now.mu, gradient, s.estimate)));
             }
 
             // The others remove this one's component: all of it while it is
@@ -432,6 +443,28 @@ namespace likyu::dsp
         static bool apart (double a, double b) noexcept
         {
             return std::abs (a - b) >= spacing;
+        }
+
+        /** Where a control step ends: a tracker whose filters or powers are
+            no longer finite, after a key sample that was not or that overflowed
+            a float, starts again released and at rest, to be seeded. Its
+            output stays where it is and glides back, as after a loss. */
+        void recover (TrackerState& s) const noexcept
+        {
+            const auto sum = std::abs (static_cast<double> (s.s1)) + std::abs (static_cast<double> (s.s2))
+                             + std::abs (static_cast<double> (s.x1)) + std::abs (static_cast<double> (s.x2))
+                             + std::abs (s.inputPower) + std::abs (s.notchPower) + std::abs (s.fastPower)
+                             + std::abs (s.estimate) + std::abs (s.weight);
+
+            if (std::isfinite (sum))
+                return;
+
+            const auto output = std::isfinite (s.output) ? s.output : now.rest;
+            s = TrackerState {};
+            s.fresh = false;
+            s.estimate = now.rest;
+            s.output = output;
+            s.atRest = exactlyEqual (output, now.rest);
         }
 
         /** Released at once, its estimate back at rest, to be seeded again. */

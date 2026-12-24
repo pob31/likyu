@@ -762,6 +762,9 @@ namespace
         std::vector<double> amplitudes { sineLevel };
         bool sidechain = false;
         std::function<void (Chain&)> before, after;
+
+        /** The first channel's tone; the measured one's, the last's, is always sineHz. */
+        double firstHz = sineHz;
     };
 
     struct FrequencyClick
@@ -778,7 +781,7 @@ namespace
 
         for (std::size_t c = 0; c < audio.size(); ++c)
             for (int n = 0; n < length; ++n)
-                audio[c][static_cast<std::size_t> (n)] = f.amplitudes[c] * std::sin (2.0 * pi * sineHz * n / rate);
+                audio[c][static_cast<std::size_t> (n)] = f.amplitudes[c] * std::sin (2.0 * pi * (c + 1 < audio.size() ? f.firstHz : sineHz) * n / rate);
 
         const std::vector<double> silence (static_cast<std::size_t> (length), 0.0);
 
@@ -839,7 +842,7 @@ namespace
             { "frequency mode, Fixed to Env", { sineLevel }, false,
               [] (Chain& c) { c.setBand (0, fixedBell()); }, [] (Chain& c) { c.setBand (0, envBell()); } },
             { "frequency mode, Env to Track", { sineLevel }, false,
-              [] (Chain& c) { c.setBand (0, envBell()); }, [] (Chain& c) { c.setBand (0, trackBell()); } },
+              [] (Chain& c) { c.setBand (0, envBell (EnvDirection::up, 700.0)); }, [] (Chain& c) { c.setBand (0, trackBell()); } },
             { "frequency mode, Track to Fixed", { sineLevel }, false,
               [] (Chain& c) { c.setBand (0, trackBell()); }, [] (Chain& c) { c.setBand (0, fixedBell()); } },
             { "Env direction, Up to Down", { sineLevel }, false,
@@ -848,7 +851,7 @@ namespace
               [] (Chain& c) { c.setBand (0, trackBell()); }, [] (Chain& c) { c.setBand (0, trackBell (KeySource::sidechain)); } },
             { "Track link, Linked to Unlinked", loudLeft, false,
               [] (Chain& c) { c.setBand (0, trackBell()); c.setBand (1, trackBand (BandType::bell, 300.0, 0.0, 200.0, 400.0)); },
-              [] (Chain& c) { c.setChain ({ false, 0.0, false }); } },
+              [] (Chain& c) { c.setChain ({ false, 0.0, false }); }, 700.0 },
             { "Env, High stepped from 1200 to 2400 Hz (it ramps)", { sineLevel }, false,
               [withRange] (Chain& c) { c.setBand (0, withRange (300.0, 1200.0)); },
               [withRange] (Chain& c) { c.setBand (0, withRange (300.0, 2400.0)); } },
@@ -874,6 +877,11 @@ TEST_CASE ("switches: the frequency modes, Env's direction, a Track band's key a
                         << r.hard.switchDb << " dB hard");
 
         CHECK (r.soft.switchDb < -70.0);
+
+        // The case can fail: the band moves, and the same move done hard is over the limit.
+        CHECK (std::abs (1200.0 * std::log2 (r.hzAfter / r.hzBefore)) > 100.0);
+        CHECK (r.hard.switchDb > -70.0);
+        CHECK (r.hard.switchDb > r.soft.switchDb + 10.0);
     }
 }
 

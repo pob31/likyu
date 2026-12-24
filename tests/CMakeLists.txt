@@ -43,6 +43,7 @@ add_executable(likyu_dsp_tests
     dsp/ModesTests.cpp
     dsp/MovementTests.cpp
     dsp/ResponseTests.cpp
+    dsp/RobustnessTests.cpp
     dsp/SimdTests.cpp
     dsp/SvfTests.cpp
     dsp/TanTests.cpp
