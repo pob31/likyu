@@ -38,7 +38,8 @@ fixed on `main`, **18** by the author's decision of the same day, and released a
 - Actions are pinned to commits, pluginval to SHA-256 (`scripts/get-pluginval.sh`). Its release page
   gives no digest: the hashes are those of the files as downloaded on 2026-12-24.
 - `release.yml`: the notary key exists for the packaging step alone, the keychain is deleted after it,
-  and each installer is uploaded before pluginval runs. **This workflow has not been run since.**
+  and each installer is uploaded before pluginval runs. Run by hand on 2026-12-24:
+  signed, notarised, installed and validated on the three platforms.
 - The Windows installer carries Microsoft's `vc_redist.x64.exe` and runs it when the runtime is missing
   or older than the one built with. The build fails on an import that neither Windows nor the runtime
   brings.
@@ -51,4 +52,4 @@ fixed on `main`, **18** by the author's decision of the same day, and released a
 ## Not tried
 
 No real host, touch screen or screen reader; macOS Shift + wheel (29); the Windows installer on a
-machine without the runtime; the signing and notarisation steps as rearranged.
+machine without the runtime.
