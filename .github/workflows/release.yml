@@ -130,11 +130,13 @@ jobs:
           (umask 077; printf '%s' "$NOTARY_API_KEY_BASE64" | base64 --decode > "$NOTARY_API_KEY")
           scripts/build-installer.sh --skip-build --skip-tests
 
-      # The action's own keychain. Its clean-up at the end of the job finds nothing left.
+      # The action's own keychain, with the identities. Its clean-up at the end of the job
+      # deletes it again and fails when there is none: an empty one is left for it.
       - name: Delete the signing keychain
         if: always()
         run: |
           security delete-keychain signing_temp.keychain
+          security create-keychain -p '' signing_temp.keychain
           if security find-identity -v | grep 'Developer ID'; then
             echo "::error::a signing identity is still there"
             exit 1
