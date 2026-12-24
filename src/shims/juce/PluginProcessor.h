@@ -98,7 +98,13 @@ namespace likyu
         bool acceptsMidi() const override                           { return false; }
         bool producesMidi() const override                          { return false; }
         bool isMidiEffect() const override                          { return false; }
-        double getTailLengthSeconds() const override                { return 0.0; }
+
+        /** How long a host should go on after its input stops: a constant, decided 2026-12-24.
+            Q 40 at 20 Hz rings 4.4 s for 60 dB, as does a constant-Q bell at any gain. A
+            proportional bell's poles are sharper by its boost, 5.6 times at +30 dB: this
+            covers it from 110 Hz up, not the narrowest boosts under that (25 s at 20 Hz). */
+        static constexpr double tailSeconds = 5.0;
+        double getTailLengthSeconds() const override                { return tailSeconds; }
 
         int getNumPrograms() override                               { return 1; }
         int getCurrentProgram() override                            { return 0; }

@@ -1,19 +1,19 @@
 # Handoff: the audit of 0.1.1, fixed
 
 2026-12-24. The findings are in `docs/audits/2026-12-24-audit.md`, and keep its numbers here. All 36 are
-fixed on `main` but **18**, which is the author's. Nothing is released: the published 0.1.1 still has
-them.
+fixed on `main`, **18** by the author's decision of the same day, and released as 0.1.2. The published
+0.1.0 and 0.1.1 still have them.
 
 ## For the author
 
-- **18, the tail.** The plugin still reports none. The longest ring the ranges allow is Q 40 at 20 Hz:
-  4.4 s for 60 dB, by calculation. Proposed: report a constant 5 s, which covers that and the lookahead.
-  A host that waits for the tail would then keep an idle instance running 5 s longer.
+- **18, the tail.** Decided: a constant 5 s. It was proposed on the audit's figure, 4.4 s for 60 dB at
+  Q 40 and 20 Hz, which left out that a proportional bell's poles are sharper by its boost. Measured
+  since: at +30 dB there the ring is only 12 dB down after 5 s, and takes 25 s. 5 s covers every band
+  but narrow proportional boosts under 110 Hz. A longer constant would cover them, and keep idle
+  instances running as long.
 - **2, the glibc floor.** The tarball is now built on Ubuntu 22.04 and needs glibc 2.35 and
   GLIBCXX 3.4.30 at most; `installer/build-tarball-linux.sh` refuses a binary that asks for more. The
   floor was chosen by the implementer. A lower one needs an older system to build on.
-- **A release** is needed for Linux users in particular: the 0.1.0 and 0.1.1 tarballs do not load on
-  Ubuntu 24.04.
 - **30, keyboard.** The controls are named, valued and operable through the accessibility tree. They take
   no keyboard focus, on purpose: a plugin that takes it takes the host's keys (space, record). So the
   editor cannot be driven with the Tab key.

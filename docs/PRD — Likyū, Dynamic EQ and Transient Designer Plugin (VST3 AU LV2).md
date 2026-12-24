@@ -228,6 +228,7 @@ Reported latency is 0 samples unless the user sets a lookahead, and is the same 
 - Lookahead is not automatable and is saved with the state. Changing it is the only event that calls the host's latency-changed notification. The delay line is allocated for the maximum at prepare time.
 - No per-band lookahead: it would break the series sum.
 - Bypass keeps the lookahead delay in the path and crossfades to the delayed dry signal, so bypassing changes neither the latency nor the timing.
+- **Tail** (decided 2026-12-24): the plugin reports 5 s, a constant. That is the 60 dB decay of any band at any frequency but a narrow proportional boost under 110 Hz, whose ring is longer by its boost: 25 s at the extreme, Q 40, 20 Hz, +30 dB.
 - A test asserts that the reported latency and the measured impulse delay stay equal and unchanged across every combination of band modes.
 - *Built 2026-11-20 (Phase 4):* the delay is the chain's own, in `lib/dsp`, so a native client gets it too. One line per host sample type, so that a sample is moved and never converted: an idle chain outputs the input delayed, bit for bit, −0 and denormals included. It runs in place on the host's buffer one 16-sample control step at a time, after that step's key has been read, so the key may be the buffer itself; a change of the delay lands on the grid. The line runs at every setting, Off included, so that turning the lookahead on reads real history: it costs some 4 % of the static EQ (`docs/bench/2026-11-20-phase4.md`).
 

@@ -1639,3 +1639,60 @@ TEST_CASE ("processor: 500 blocks of Env and Track bands, a sidechain, their mod
     CHECK (rt::regions() == 500);
     CHECK (rt::violations() == 0);
 }
+
+TEST_CASE ("processor: the tail it reports covers the ring of the narrowest band, and of the narrowest boost from 110 Hz up")
+{
+    struct Case { double hz, gain; dsp::QMode qmode; };
+
+    for (const auto& c : { Case { 20.0, 0.1, dsp::QMode::proportional },
+                           Case { 20.0, 30.0, dsp::QMode::constant },
+                           Case { 110.0, 30.0, dsp::QMode::proportional } })
+    {
+        constexpr double rate = 16000.0;
+        constexpr int block = 160;
+
+        LikyuProcessor processor;
+        processor.setValue (dsp::indexOf (0, dsp::BandParam::on), 1.0);
+        processor.setValue (dsp::indexOf (0, dsp::BandParam::freq), c.hz);
+        processor.setValue (dsp::indexOf (0, dsp::BandParam::q), 40.0);
+        processor.setValue (dsp::indexOf (0, dsp::BandParam::gain), c.gain);
+        processor.setValue (dsp::indexOf (0, dsp::BandParam::qmode), static_cast<double> (c.qmode));
+        setLookahead (processor, 3);
+        processor.setRateAndBufferSizeDetails (rate, block);
+        processor.prepareToPlay (rate, block);
+
+        juce::AudioBuffer<float> buffer (processor.getTotalNumInputChannels(), block);
+        juce::MidiBuffer midi;
+        auto sample = 0;
+
+        // The peak of the last fifth of a second, after `seconds` of the band's own tone or of silence.
+        const auto run = [&] (double seconds, bool tone)
+        {
+            const auto blocks = static_cast<int> (seconds * rate / block);
+            auto peak = 0.0f;
+
+            for (int b = 0; b < blocks; ++b)
+            {
+                buffer.clear();
+
+                for (int i = 0; tone && i < block; ++i, ++sample)
+                    for (int channel = 0; channel < 2; ++channel)
+                        buffer.setSample (channel, i, 0.01f * static_cast<float> (std::sin (2.0 * juce::MathConstants<double>::pi * c.hz * sample / rate)));
+
+                processor.processBlock (buffer, midi);
+
+                if (b >= blocks - 20)
+                    peak = std::max (peak, buffer.getMagnitude (0, 0, block));
+            }
+
+            return static_cast<double> (peak);
+        };
+
+        const auto before = run (4.0, true);
+        const auto after = run (processor.getTailLengthSeconds(), false);
+
+        INFO (c.hz << " Hz, " << c.gain << " dB: " << 20.0 * std::log10 (after / before) << " dB after the tail");
+        CHECK (before > 0.009);
+        CHECK (after < before * 0.001);
+    }
+}
