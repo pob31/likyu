@@ -45,7 +45,12 @@ if [ "$ACTUAL" != "$SHA" ]; then
     exit 1
 fi
 
-unzip -q -o "$ZIP" -d "$DIR"
+# Windows has its own tar, which reads zip; GitHub's image has lost unzip (2026-12-24).
+if [ "$NAME" = Windows ]; then
+    "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$ZIP")" -C "$(cygpath -w "$DIR")"
+else
+    unzip -q -o "$ZIP" -d "$DIR"
+fi
 rm "$ZIP"
 chmod +x "$DIR/$EXE"
 echo "$DIR/$EXE"
