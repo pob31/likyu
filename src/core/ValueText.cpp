@@ -31,6 +31,48 @@ namespace likyu::core
 
             return juce::String (value, decimals);
         }
+
+        bool isDigit (juce::juce_wchar c) noexcept      { return c >= '0' && c <= '9'; }
+
+        /** The typed text as JUCE's number reader takes it: no space of any
+            kind (a thousands space, the one before the unit), a point for a
+            comma, and an ASCII minus. */
+        juce::String plain (const juce::String& text)
+        {
+            juce::String result;
+
+            for (auto p = text.getCharPointer(); ! p.isEmpty();)
+            {
+                const auto c = p.getAndAdvance();
+
+                // The no-break and thin spaces that grouped digits are pasted with, too.
+                if (juce::CharacterFunctions::isWhitespace (c) || c == 0x00a0 || (c >= 0x2000 && c <= 0x200a) || c == 0x202f)
+                    continue;
+
+                if (c == ',')
+                    result += '.';
+                else if (c == 0x2212)
+                    result += '-';
+                else
+                    result += juce::String::charToString (c);
+            }
+
+            return result;
+        }
+
+        /** A number at the start: a sign or none, then a digit, or a point and a digit. */
+        bool startsWithNumber (const juce::String& text)
+        {
+            auto p = text.getCharPointer();
+
+            if (*p == '-' || *p == '+')
+                ++p;
+
+            if (*p == '.')
+                ++p;
+
+            return isDigit (*p);
+        }
     }
 
     juce::String valueText (const dsp::ParamSpec& spec, double value)
@@ -66,10 +108,14 @@ namespace likyu::core
         return fixed (value, 2);
     }
 
-    double valueFromText (const dsp::ParamSpec& spec, const juce::String& text)
+    std::optional<double> valueFromText (const dsp::ParamSpec& spec, const juce::String& text)
     {
-        const auto trimmed = text.trim().replaceCharacter (',', '.');
-        const auto lower = trimmed.toLowerCase().removeCharacters (" ");
+        const auto typed = plain (text);
+
+        if (! startsWithNumber (typed))
+            return std::nullopt;
+
+        const auto lower = typed.toLowerCase();
 
         auto scale = 1.0;
 
@@ -79,10 +125,10 @@ namespace likyu::core
             scale = 1000.0;
 
         // JUCE reads the leading number and stops at the unit, whatever the C locale says.
-        const auto value = trimmed.getDoubleValue() * scale;
+        const auto value = typed.getDoubleValue() * scale;
 
         if (! std::isfinite (value))
-            return spec.defaultValue;
+            return std::nullopt;
 
         return std::clamp (value, spec.minimum, spec.maximum);
     }

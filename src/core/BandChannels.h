@@ -52,11 +52,33 @@ namespace likyu::core
         int channels = 0;
         std::array<std::uint64_t, dsp::numBands> leftOut {};    // per band; bit c: channel c left out
 
+        /*  What a chunk of a later build says that this one does not know:
+            the lists of its bands past numBands, and its other members.
+            Applied to nothing; kept with the layout they were read with, and
+            written back (PRD: a chunk with more bands keeps the surplus
+            untouched). */
+        juce::Array<juce::var> surplusBands;
+        juce::NamedValueSet unknownMembers;
+
         /** Some band leaves some channel out. */
         bool any() const noexcept
         {
             for (const auto mask : leftOut)
                 if (mask != 0)
+                    return true;
+
+            return false;
+        }
+
+        /** There is something to write: a channel left out, by a band of
+            this build or of a larger one, or a member to keep. */
+        bool worthWriting() const
+        {
+            if (any() || ! unknownMembers.isEmpty())
+                return true;
+
+            for (const auto& list : surplusBands)
+                if (! list.isArray() || ! list.getArray()->isEmpty())
                     return true;
 
             return false;
@@ -73,7 +95,8 @@ namespace likyu::core
 
     /** The lists with `band` leaving out `leftOut` in the current layout.
         Lists made for another layout do not apply here, and are replaced:
-        the other bands start with every channel. */
+        the other bands start with every channel, and what was kept of a
+        larger build's goes with them. */
     BandChannels withBand (const BandChannels& lists, int band, std::uint64_t leftOut,
                            const juce::String& currentLayout, int currentChannels);
 
@@ -82,7 +105,8 @@ namespace likyu::core
     juce::var toVar (const BandChannels& lists);
 
     /** False, and `lists` untouched, when `v` is not of that form. Indices
-        outside 0 to 63 are dropped; bands the chunk does not list leave
-        nothing out, and lists beyond the build's bands are ignored. */
+        outside 0 to 63 are dropped, and a channel count outside 0 to 64
+        refuses the whole; bands the chunk does not list leave nothing out,
+        and lists beyond the build's bands are kept, not applied. */
     bool fromVar (const juce::var& v, BandChannels& lists);
 }

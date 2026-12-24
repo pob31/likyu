@@ -95,8 +95,8 @@ namespace likyu::editor::presentation
         return own;
     }
 
-    /** The meters say something: a block has been published since the editor
-        opened or the processor started. */
+    /** The meters say something: a block has been published, and lately.
+        CurveView empties them once the host has stopped processing. */
     inline bool metersRunning (const core::Meters& meters) noexcept
     {
         return meters.block > 0;

@@ -77,6 +77,9 @@ namespace likyu::editor
         : host (hostIn)
     {
         setOpaque (true);
+
+        // The nodes' values are the columns' and the foot's controls, which say them.
+        setTitle ("Response curve");
     }
 
     CurveView::~CurveView()
@@ -115,16 +118,18 @@ namespace likyu::editor
         host.setAnalyser (on);
         shownInput.clear();
         shownSidechain.clear();
-        lastSpectrumAt = juce::Time::getMillisecondCounter();
+        lastSpectrumAt = clock();
         repaint();
     }
 
     /*  The latest samples of each stream, their spectrum at the curve's
         frequencies, and what is shown, falling from what was. A stream
-        with nothing to read (the sidechain absent) shows nothing. */
+        with nothing to read (the sidechain absent) shows nothing. While the
+        host processes nothing the tap still holds the last samples, which
+        are not now's: what is shown falls to the floor. */
     void CurveView::readSpectrum()
     {
-        const auto now = juce::Time::getMillisecondCounter();
+        const auto now = clock();
         const auto seconds = static_cast<double> (now - lastSpectrumAt) / 1000.0;
         lastSpectrumAt = now;
 
@@ -132,6 +137,17 @@ namespace likyu::editor
 
         const auto take = [this, seconds] (int stream, std::vector<double>& shown)
         {
+            if (! processing)
+            {
+                if (! shown.empty())
+                {
+                    levels.assign (shown.size(), Spectrum::floorDb);
+                    Spectrum::fall (levels, seconds, shown);
+                }
+
+                return;
+            }
+
             if (! host.readAnalyser (stream, samples.data(), Spectrum::size))
                 return;
 
@@ -158,6 +174,23 @@ namespace likyu::editor
 
         core::Meters metered;
         host.readMeters (metered);
+
+        /*  Some hosts stop calling the plugin when their transport stops: the
+            last block's meters are then no reading of now, and are dropped as
+            if there were none. */
+        const auto at = clock();
+
+        if (metered.block != lastBlock)
+        {
+            lastBlock = metered.block;
+            lastBlockAt = at;
+        }
+
+        processing = metered.block > 0 && at - lastBlockAt < static_cast<juce::uint32> (staleAfterMs);
+
+        if (! processing)
+            metered = {};
+
         const auto rateNow = host.sampleRate();
 
         if (read && std::memcmp (now.data(), values.data(), sizeof (float) * now.size()) == 0
@@ -843,7 +876,9 @@ namespace likyu::editor
 
     void CurveView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
     {
-        if (! (std::abs (wheel.deltaY) > 0.0f))
+        const auto turn = wheelTurn (wheel.deltaX, wheel.deltaY, e.mods.isShiftDown());
+
+        if (! (std::abs (turn) > 0.0))
             return;
 
         // The band under the pointer, else the selected one; over a ghost, its detector's Q.
@@ -853,7 +888,7 @@ namespace likyu::editor
         const auto q = host.valueOf (dsp::indexOf (band, which));
 
         // Ctrl + wheel is a Windows touchpad's pinch, the other way up.
-        setQ (band, which, turnedQ (q, static_cast<double> (wheel.deltaY), e.mods.isCtrlDown(), e.mods.isShiftDown()));
+        setQ (band, which, turnedQ (q, turn, e.mods.isCtrlDown(), e.mods.isShiftDown()));
     }
 
     void CurveView::mouseMagnify (const juce::MouseEvent& e, float scaleFactor)

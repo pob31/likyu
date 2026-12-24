@@ -16,6 +16,7 @@
 
 #include "LongPressButton.h"
 
+#include "Accessibility.h"
 #include "Palette.h"
 
 #include <algorithm>
@@ -31,6 +32,7 @@ namespace likyu::editor
     LongPressButton::LongPressButton (juce::String textIn, int holdMsIn)
         : text (std::move (textIn)), holdMs (std::max (1, holdMsIn))
     {
+        setTitle (text);
     }
 
     LongPressButton::~LongPressButton()
@@ -44,6 +46,9 @@ namespace likyu::editor
         {
             lit = shouldBeLit;
             repaint();
+
+            if (auto* handler = getAccessibilityHandler())
+                handler->notifyAccessibilityEvent (juce::AccessibilityEvent::valueChanged);
         }
     }
 
@@ -113,6 +118,26 @@ namespace likyu::editor
 
         if (onTheButton && onLongPress != nullptr)
             onLongPress();
+    }
+
+    void LongPressButton::pressFully()
+    {
+        // One already held by a pointer is that pointer's.
+        if (pressed)
+            return;
+
+        press();
+        heldFor (holdMs);
+        release (true);
+    }
+
+    std::unique_ptr<juce::AccessibilityHandler> LongPressButton::createAccessibilityHandler()
+    {
+        // One that latches says whether it is on.
+        if (onPressWhileLit != nullptr)
+            return makeToggleHandler (*this, [this] { return lit; }, [this] { pressFully(); });
+
+        return makeButtonHandler (*this, [this] { pressFully(); });
     }
 
     void LongPressButton::cancel()

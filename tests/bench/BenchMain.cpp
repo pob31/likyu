@@ -21,10 +21,10 @@
     seconds anywhere, the farm included.
 
       likyu_bench time [--rate 96000] [--block 64] [--channels 2] [--bands 8]
-                       [--scenario static|moving|decay|dynamic|dynself|unlinked
+                       [--scenario static|moving|decay|decaymodes|dynamic|dynself|unlinked
                                    |transient|env|track|trackself|seeding]
                        [--lookahead 0|1|2|3] [--buffers float|double]
-                       [--seconds 10] [--warmup 200] [--runs 1]
+                       [--seconds 10] [--warmup 200] [--runs 1] [--max-silence-ratio 1.5]
                        [--thread audio|plain] [--core p|e|any] [--json out.json]
 
         The chain's process call timed per block, back to back after a
@@ -54,6 +54,8 @@
           decay    static bands, the first half on noise, the second on
                    silence; each half reported, and their medians compared
                    (acceptance row "denormals", its timing half);
+          decaymodes the same on bands that detect and move: Env, Track,
+                   Dynamic and Transient by turns, keyed by the input;
           dynamic  eight bells and shelves in Dynamic mode, keyed by a stereo
                    sidechain of noise, linked, every band acting all the time:
                    the PRD's budget case without Track (Phase 3);
@@ -78,6 +80,10 @@
           seeding  the seeding bank alone (thirty third-octave envelopes) on
                    one key, without the chain: what it costs per key and
                    lane, for Phase 7.
+
+        --max-silence-ratio R, for the two decays: exits 1 when silence takes
+        more than R times what the signal took, by the smallest of the runs'
+        ratios, since what else a machine does can only slow a run down.
 
         --lookahead takes the parameter's choice (Off, 0.25, 1, 3 ms). The
         delay line is the chain's since Phase 4 and runs at every setting, Off
@@ -224,7 +230,7 @@ namespace
     }
 
     //==========================================================================
-    const char* const scenarioNames[] = { "static", "moving", "decay", "dynamic", "dynself", "unlinked",
+    const char* const scenarioNames[] = { "static", "moving", "decay", "decaymodes", "dynamic", "dynself", "unlinked",
                                           "transient", "env", "track", "trackself", "seeding" };
 
     bool isScenario (const std::string& name)
@@ -248,6 +254,7 @@ namespace
         double seconds = 10.0;
         int warmup = 200;
         int runs = 1;
+        double maxSilenceRatio = 0.0;       // 0: not held to any
         std::string json;
     };
 
@@ -367,20 +374,31 @@ namespace
         explicit Scenario (const std::string& name)
             : moving (name == "moving"), dynamic (name == "dynamic"), dynSelf (name == "dynself"),
               unlinked (name == "unlinked"), transient (name == "transient"), env (name == "env"),
-              track (name == "track"), trackSelf (name == "trackself"), seeding (name == "seeding")
+              track (name == "track"), trackSelf (name == "trackself"), seeding (name == "seeding"),
+              decayModes (name == "decaymodes"), decay (name == "decay" || decayModes)
         {
         }
 
-        bool moving, dynamic, dynSelf, unlinked, transient, env, track, trackSelf, seeding;
+        bool moving, dynamic, dynSelf, unlinked, transient, env, track, trackSelf, seeding, decayModes, decay;
 
         /** Keyed by the sidechain. */
         bool keyed() const noexcept     { return dynamic || transient || env || track; }
 
         /** A partial under each band, for the trackers. */
-        bool partials() const noexcept  { return track || trackSelf; }
+        bool partials() const noexcept  { return track || trackSelf || decayModes; }
 
         BandSettings band (int b) const
         {
+            if (decayModes)
+            {
+                if (b % 4 < 2)
+                    return frequencyBand (b, b % 4 == 0 ? FrequencyMode::env : FrequencyMode::track, false);
+
+                auto s = b % 4 == 2 ? dynamicBand (b, false) : transientBand (b);
+                s.key = KeySource::self;
+                return s;
+            }
+
             if (env || track || trackSelf)
                 return frequencyBand (b, env ? FrequencyMode::env : FrequencyMode::track, ! trackSelf);
 
@@ -567,7 +585,7 @@ namespace
     std::vector<Report> measure (const TimeConfig& config)
     {
         const auto totalBlocks = config.warmup + static_cast<int> (std::ceil (config.seconds * config.rate / config.block));
-        const auto decay = config.scenario == "decay";
+        const auto decay = Scenario (config.scenario).decay;
         const auto micros = config.buffers == "double" ? timeBlocks<double> (config, totalBlocks, decay)
                                                        : timeBlocks<float> (config, totalBlocks, decay);
         std::vector<Report> reports;
@@ -699,6 +717,20 @@ namespace
             }
         }
 
+        auto held = true;
+
+        if (config.maxSilenceRatio > 0.0 && runs.front().size() == 2)
+        {
+            auto smallest = std::numeric_limits<double>::infinity();
+
+            for (const auto& run : runs)
+                smallest = std::min (smallest, run[1].us.median / std::max (run[0].us.median, 1.0e-9));
+
+            held = smallest <= config.maxSilenceRatio;
+            std::printf ("silence / signal, the smallest of %d runs: %.3f, %s the limit of %.3f\n",
+                         config.runs, smallest, held ? "within" : "OVER", config.maxSilenceRatio);
+        }
+
         if (! config.json.empty())
         {
             std::ostringstream out;
@@ -722,7 +754,7 @@ namespace
             writeFile (config.json, out.str());
         }
 
-        return 0;
+        return held ? 0 : 1;
     }
 
     //==========================================================================
@@ -971,7 +1003,7 @@ namespace
         {
             const std::string scenario = name;
 
-            if (scenario == "decay" || scenario == "seeding")
+            if (scenario == "decay" || scenario == "decaymodes" || scenario == "seeding")
                 continue;
 
             ledger.push_back ({ scenario + ".2.float", hashScenario<float> (scenario, 2) });
@@ -1134,10 +1166,11 @@ namespace
     {
         std::fprintf (stderr,
             "usage: likyu_bench time [--rate 96000] [--block 64] [--channels 2] [--bands 8]\n"
-            "                        [--scenario static|moving|decay|dynamic|dynself|unlinked\n"
+            "                        [--scenario static|moving|decay|decaymodes|dynamic|dynself|unlinked\n"
             "                                    |transient|env|track|trackself|seeding]\n"
             "                        [--lookahead 0|1|2|3] [--buffers float|double]\n"
             "                        [--seconds 10] [--warmup 200] [--runs 1]\n"
+            "                        [--max-silence-ratio 1.5]\n"
             "                        [--thread audio|plain] [--core p|e|any] [--json out.json]\n"
             "       likyu_bench suite [--seconds 3] [--runs 3] [--warmup 200]\n"
             "                         [--thread audio|plain] [--core p|e|any] [--label text] [--json out.json]\n"
@@ -1184,6 +1217,7 @@ int main (int argc, char* argv[])
         else if (arg == "--seconds")    seconds = std::atof (value.c_str());
         else if (arg == "--warmup")     config.warmup = std::atoi (value.c_str());
         else if (arg == "--runs")       runs = std::atoi (value.c_str());
+        else if (arg == "--max-silence-ratio") config.maxSilenceRatio = std::atof (value.c_str());
         else if (arg == "--thread")     thread = value;
         else if (arg == "--core")       core = value;
         else if (arg == "--label")      label = value;

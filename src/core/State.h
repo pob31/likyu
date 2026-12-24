@@ -37,7 +37,12 @@
     - UNKNOWN FIELDS ARE KEPT and written back: at the top level, and inside
       "parameters". "band_out" is not unknown, and is never kept: a kept copy
       would be written over the lists of the moment. That is also how a chunk
-      from a build with MORE bands keeps its surplus bands (b9_...) untouched here.
+      from a build with MORE bands keeps its surplus bands (b9_...) untouched
+      here; their channel lists are kept inside core::BandChannels.
+    - THE LIMIT of that: a kept number passes through a double and JUCE's
+      text, 15 to 16 significant digits. One written with more, or a whole
+      number past 64 bits, comes back rounded or wrong; what is not a finite
+      double, as null. Nothing this build writes is near it.
     - An ID the chunk does not name takes its default: a chunk from a build
       with FEWER bands loads with the remaining bands off.
     - Anything that is not a version 1 chunk is refused, and the instance
@@ -67,6 +72,12 @@ namespace likyu::core
     {
     public:
         static constexpr int version = 1;
+
+        /** The largest chunk worth reading, about thirty times what this
+            build writes. JUCE's reader takes time with the square of the
+            number of fields, so a corrupt chunk of megabytes would hold the
+            loading thread for minutes; the shim refuses it unread. */
+        static constexpr int maximumBytes = 256 * 1024;
 
         /** `values` in table order, numParams of them, and the channels each
             band leaves out, with the fields kept from the last chunk read. */

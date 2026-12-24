@@ -49,11 +49,14 @@
 
     THREADS. Once per block the audio thread reads every parameter's value
     from its atomic and core::Dispatch hands the chain what moved; it also
-    reads two more atomics, the delay in samples and the link's mask. The
-    reported latency is set from the message thread only: a change of the
-    lookahead parameter arriving on another thread is deferred to it. The
-    link list and the layout it is compared with are kept under a lock that
-    the audio thread never takes.
+    reads each band's channel mask, one atomic more a band. The delay is
+    the lookahead parameter's of that block. The latency REPORTED is set from
+    the message thread only: a change of the parameter arriving on another
+    thread raises a flag, which a slow timer there picks up. The audio
+    thread posts no message for it, a post being a lock, an allocation and a
+    system call; LV2 sets every parameter there. The channel lists and the
+    layout they are compared with are kept under a lock that the audio
+    thread never takes.
 */
 
 #include <core/AnalyserTap.h>
@@ -78,7 +81,7 @@ namespace likyu
         back when that spike is deleted. */
     class LikyuProcessor : public juce::AudioProcessor,
                            private juce::AudioProcessorParameter::Listener,
-                           private juce::AsyncUpdater
+                           private juce::Timer
     {
     public:
         /** The widest main bus the plugin accepts (PRD, non-goals). */
@@ -125,6 +128,9 @@ namespace likyu
         void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
         void processBlockBypassed (juce::AudioBuffer<double>&, juce::MidiBuffer&) override;
 
+        /** The table's `bypass`, for the host to bind its own bypass to; none
+            in LV2, where JUCE's wrapper would write the host's `enabled` port
+            over the parameter at every block. */
         juce::AudioProcessorParameter* getBypassParameter() const override;
 
         //======================================================================
@@ -160,7 +166,8 @@ namespace likyu
 
         /** For the editor: the channels `band` (from 0) leaves out in the
             layout of the moment, bit c for channel c; and setting them,
-            which makes the lists this layout's. */
+            which makes the lists this layout's and tells the host that its
+            session has changed. Setting what is already so does neither. */
         std::uint64_t bandChannelsLeftOut (int band) const;
         void setBandChannelsLeftOut (int band, std::uint64_t leftOut);
 
@@ -192,10 +199,10 @@ namespace likyu
     private:
         void parameterValueChanged (int parameterIndex, float newValue) override;
         void parameterGestureChanged (int, bool) override {}
-        void handleAsyncUpdate() override;
+        void timerCallback() override;
 
         /** Message thread: the delay for the current lookahead choice and
-            sample rate, to the audio thread and to the host. */
+            sample rate, to the host. The audio thread reads its own. */
         void updateLatency();
 
         /** The main bus's layout now, and the link's mask for it. */
@@ -236,7 +243,10 @@ namespace likyu
         core::Dispatch::Values values {};
         dsp::Chain chain;   // the lookahead's delay line included
 
-        std::atomic<int> delaySamples { 0 };
+        /** The lookahead changed on another thread, and the host is to be told. */
+        std::atomic<bool> latencyToReport { false };
+        static constexpr int latencyPollMs = 100;
+
         double currentSampleRate = 0.0;
 
         // The layout of the moment, and the channels each band leaves out: the lists

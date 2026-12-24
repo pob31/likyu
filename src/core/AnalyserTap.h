@@ -58,8 +58,23 @@ namespace likyu::core
                 slots[static_cast<std::size_t> (i)].store (0.0f, std::memory_order_relaxed);
         }
 
-        /** The editor's: on while the analyser is shown. */
-        void setEnabled (bool shouldBeEnabled) noexcept     { enabled.store (shouldBeEnabled, std::memory_order_relaxed); }
+        /** The editor's: on while the analyser is shown. What was written
+            before it was last turned on is not read: a picture of then would
+            be shown as one of now. */
+        void setEnabled (bool shouldBeEnabled) noexcept
+        {
+            if (shouldBeEnabled && ! isEnabled())
+            {
+                for (auto& state : streams)
+                {
+                    state.start.store (state.written.load (std::memory_order_acquire), std::memory_order_relaxed);
+                    state.present.store (false, std::memory_order_relaxed);
+                }
+            }
+
+            enabled.store (shouldBeEnabled, std::memory_order_relaxed);
+        }
+
         bool isEnabled() const noexcept                     { return enabled.load (std::memory_order_relaxed); }
 
         /** The audio thread's: `n` samples of the mean of `numChannels`
@@ -101,8 +116,9 @@ namespace likyu::core
         }
 
         /** The editor's: the latest `count` samples, oldest first. False, and
-            `out` not to be used, when fewer have been written or the writer
-            went round the ring over them during the read. */
+            `out` not to be used, when fewer have been written since the tap
+            was turned on, or the writer went round the ring over them during
+            the read. */
         bool read (Stream stream, float* out, int count) const noexcept
         {
             if (count <= 0 || count > capacity)
@@ -111,7 +127,7 @@ namespace likyu::core
             const auto& state = streams[stream];
             const auto end = state.written.load (std::memory_order_acquire);
 
-            if (end < static_cast<std::uint64_t> (count))
+            if (end - state.start.load (std::memory_order_relaxed) < static_cast<std::uint64_t> (count))
                 return false;
 
             const auto start = end - static_cast<std::uint64_t> (count);
@@ -131,6 +147,7 @@ namespace likyu::core
         struct State
         {
             std::atomic<std::uint64_t> written { 0 };
+            std::atomic<std::uint64_t> start { 0 };     // `written` when the tap was last turned on; the editor's
             std::atomic<bool> present { false };
         };
 

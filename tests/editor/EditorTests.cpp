@@ -140,6 +140,9 @@ namespace
             processor.setRateAndBufferSizeDetails (rate, blockSize);
             processor.prepareToPlay (rate, blockSize);
             window.reset (dynamic_cast<EditorWindow*> (processor.createEditor()));
+
+            // The curve's time is the test's: a slow machine is not a host that has stopped.
+            curve().setClock ([this] { return milliseconds; });
         }
 
         ~Opened()
@@ -164,9 +167,21 @@ namespace
                      static_cast<float> (editor::geometry::yOfDb (p, get (processor, band, P::gain))) };
         }
 
+        juce::uint32 milliseconds = 1000;
         LikyuProcessor processor;
         std::unique_ptr<EditorWindow> window;
     };
+
+    /** A band column's control of a parameter, by type: ParamDial, ParamBar. */
+    template <typename Control>
+    Control* columnControl (editor::EditorRoot& root, int band, P param)
+    {
+        for (auto* child : root.bandColumn (band).getChildren())
+            if (auto* control = dynamic_cast<Control*> (child); control != nullptr && control->parameterIndex() == dsp::indexOf (band, param))
+                return control;
+
+        return nullptr;
+    }
 }
 
 //==============================================================================
@@ -1315,6 +1330,8 @@ TEST_CASE ("editor: the analyser, off by default: its toggle turns the tap on, t
         auto& root = window->editorRoot();
         auto& curve = root.curveView();
         auto& toggle = root.globalRow().analyserToggle();
+        juce::uint32 milliseconds = 1000;
+        curve.setClock ([&milliseconds] { return milliseconds; });
 
         // Off: the tap writes nothing, and the curve shows no spectrum.
         CHECK_FALSE (toggle.isOn());
@@ -1357,6 +1374,25 @@ TEST_CASE ("editor: the analyser, off by default: its toggle turns the tap on, t
                 juce::PNGImageFormat().writeImageToStream (window->createComponentSnapshot (window->getLocalBounds()), stream);
         }
 
+        // The host stops processing: the same samples are no reading of now, and the picture falls, 24 dB a second.
+        milliseconds += 100;
+        root.refreshNow();
+        CHECK (at (curve.inputSpectrum(), 1000.0) == doctest::Approx (-6.0).epsilon (0.3));
+
+        for (int i = 0; i < 20; ++i)
+        {
+            milliseconds += 100;
+            root.refreshNow();
+        }
+
+        CHECK (at (curve.inputSpectrum(), 1000.0) < -45.0);
+        CHECK (at (curve.sidechainSpectrum(), 5000.0) < -30.0);
+
+        // And goes on: up at once.
+        play (1);
+        root.refreshNow();
+        CHECK (at (curve.inputSpectrum(), 1000.0) == doctest::Approx (-6.0).epsilon (0.3));
+
         // Off again by its toggle.
         toggle.mouseDown (eventAt (toggle, { 10.0f, 10.0f }, { 10.0f, 10.0f }));
         CHECK_FALSE (processor.analyser().isEnabled());
@@ -1375,6 +1411,252 @@ TEST_CASE ("editor: the analyser, off by default: its toggle turns the tap on, t
     }
 
     processor.releaseResources();
+}
+
+TEST_CASE ("editor: a second finger on a dial or a bar is ignored; the first goes on turning it, in one gesture")
+{
+    Opened opened;
+    auto& processor = opened.processor;
+    auto& root = opened.window->editorRoot();
+    set (processor, 0, P::on, 1.0);
+    set (processor, 0, P::gmode, static_cast<double> (dsp::GainMode::transient));
+    set (processor, 0, P::range, 6.0);
+    root.selectBand (0);
+    opened.refresh();
+
+    using Key = editor::ContinuousControl::PointerKey;
+    const Key first { true, 0 }, second { true, 1 };
+    const juce::ModifierKeys none;
+
+    editor::ParamSpanDial* span = nullptr;
+
+    for (auto* child : root.footPanel().getChildren())
+        if (auto* found = dynamic_cast<editor::ParamSpanDial*> (child))
+            span = found;
+
+    const auto twoFingers = [&] (editor::ContinuousControl* control, P param)
+    {
+        REQUIRE (control != nullptr);
+        GestureCounter gestures (processor);
+        const auto centre = control->getLocalBounds().toFloat().getCentre();
+        const auto left = centre + juce::Point<float> (-15.0f, 2.0f), right = centre + juce::Point<float> (15.0f, -3.0f);
+
+        control->pointerDown (first, left, none);
+        const auto before = get (processor, 0, param);
+        control->pointerDown (second, right, none);
+
+        for (int i = 1; i <= 6; ++i)
+        {
+            control->pointerMoved (second, right + juce::Point<float> (0.0f, 0.5f * static_cast<float> (i)), none);
+            CHECK (get (processor, 0, param) == doctest::Approx (before).epsilon (1.0e-6));
+        }
+
+        // The second lifted: the first is still turning. The first lifted: it ends, once.
+        control->pointerUp (second);
+        CHECK (gestures.open == 1);
+        control->pointerMoved (first, left + juce::Point<float> (0.0f, -3.0f), none);
+        CHECK (std::abs (get (processor, 0, param) - before) < 0.25 * std::max (10.0, before));
+        control->pointerUp (first);
+        CHECK (gestures.begunFor (0, param) == 1);
+        CHECK (gestures.endedFor (0, param) == 1);
+
+        // Then the control is anyone's.
+        control->pointerDown (second, right, none);
+        CHECK (gestures.open == 1);
+        control->pointerUp (second);
+        CHECK (gestures.open == 0);
+    };
+
+    SUBCASE ("a dial")          { twoFingers (columnControl<editor::ParamDial> (root, 0, P::gain), P::gain); }
+    SUBCASE ("a span dial")     { twoFingers (span, P::range); }
+    SUBCASE ("a bar")           { twoFingers (columnControl<editor::ParamBar> (root, 0, P::freq), P::freq); }
+}
+
+TEST_CASE ("editor: a node and its dial held together are one gesture to the host, which ends when the last lets go")
+{
+    Opened opened;
+    auto& processor = opened.processor;
+    set (processor, 3, P::on, 1.0);
+    opened.refresh();
+
+    auto* dial = columnControl<editor::ParamDial> (opened.window->editorRoot(), 3, P::gain);
+    REQUIRE (dial != nullptr);
+
+    GestureCounter gestures (processor);
+    const juce::ModifierKeys none;
+    const auto at = juce::Point<float> (5.0f, 30.0f);
+
+    opened.curve().pointerDown ({ true, 0 }, opened.nodeOf (3), none);
+    CHECK (gestures.begunFor (3, P::gain) == 1);
+    dial->pointerDown ({ true, 1 }, at, none);
+    CHECK (gestures.begunFor (3, P::gain) == 1);
+
+    opened.curve().pointerUp ({ true, 0 });
+    CHECK (gestures.endedFor (3, P::gain) == 0);
+    dial->pointerUp ({ true, 1 });
+    CHECK (gestures.endedFor (3, P::gain) == 1);
+    CHECK (gestures.open == 0);
+}
+
+TEST_CASE ("editor: a value's text is the value's after any edit: cancelled, left as it was, the same again, or no number")
+{
+    Opened opened;
+    auto& processor = opened.processor;
+    auto& root = opened.window->editorRoot();
+    set (processor, 0, P::on, 1.0);
+    set (processor, 0, P::thresh, -24.0);
+    set (processor, 0, P::range, -6.0);
+    set (processor, 0, P::gmode, static_cast<double> (dsp::GainMode::transient));
+    root.selectBand (0);
+    opened.refresh();
+
+    auto* gain = columnControl<editor::ParamDial> (root, 0, P::gain);
+    REQUIRE (gain != nullptr);
+
+    // Automation moves the value under the typing; Escape, or Return with nothing typed.
+    auto wanted = 9.0;
+
+    for (const auto discard : { true, false })
+    {
+        gain->valueLabel().showEditor();
+        REQUIRE (gain->valueLabel().isBeingEdited());
+        set (processor, 0, P::gain, wanted);
+        opened.refresh();
+        gain->valueLabel().hideEditor (discard);
+        opened.refresh();
+        CHECK (get (processor, 0, P::gain) == doctest::Approx (wanted));
+        CHECK (gain->valueLabel().getText() == "+" + juce::String (wanted, 1) + " dB");
+        wanted += 1.0;
+    }
+
+    // No number: nothing changes, and no gesture is made of it.
+    {
+        GestureCounter gestures (processor);
+
+        for (const auto* text : { "", "abc" })
+        {
+            gain->valueLabel().setText (text, juce::sendNotificationSync);
+            CHECK (get (processor, 0, P::gain) == doctest::Approx (10.0));
+            CHECK (gain->valueLabel().getText() == "+10.0 dB");
+        }
+
+        CHECK (gestures.begunFor (0, P::gain) == 0);
+    }
+
+    // The span dial: the magnitude it has, typed again, with or without a sign.
+    editor::ParamSpanDial* span = nullptr;
+
+    for (auto* child : root.footPanel().getChildren())
+        if (auto* found = dynamic_cast<editor::ParamSpanDial*> (child))
+            span = found;
+
+    REQUIRE (span != nullptr);
+    const auto plusMinus = juce::String::fromUTF8 ("\xc2\xb1");
+
+    for (const auto& text : { juce::String ("6"), juce::String ("-6"), juce::String ("+6 dB"), plusMinus + "6" })
+    {
+        span->valueLabel().setText (text, juce::sendNotificationSync);
+        CHECK (span->valueLabel().getText() == plusMinus + "6.0 dB");
+        CHECK (get (processor, 0, P::range) == doctest::Approx (-6.0));
+    }
+}
+
+TEST_CASE ("editor: with no block for 200 ms the meters are not running, and are again with the next block")
+{
+    Opened opened;
+    auto& processor = opened.processor;
+    auto& curve = opened.curve();
+    set (processor, 0, P::on, 1.0);
+    set (processor, 0, P::gmode, static_cast<double> (dsp::GainMode::dynamic));
+    set (processor, 0, P::thresh, -50.0);
+    set (processor, 0, P::range, -12.0);
+
+    run (processor, get (processor, 0, P::freq), 0.8, 100);
+    opened.refresh();
+    CHECK (curve.isMetering());
+
+    opened.milliseconds += editor::CurveView::staleAfterMs - 1;
+    opened.refresh();
+    CHECK (curve.isMetering());
+
+    opened.milliseconds += 1;
+    opened.refresh();
+    CHECK_FALSE (curve.isMetering());
+
+    run (processor, 1000.0, 0.8, 1);
+    opened.refresh();
+    CHECK (curve.isMetering());
+}
+
+TEST_CASE ("editor: a wheel turned sideways by Shift, as macOS sends it, is a fine turn")
+{
+    CHECK (editor::wheelTurn (0.2f, 0.0f, true) == doctest::Approx (0.2));
+    CHECK (editor::wheelTurn (0.2f, 0.0f, false) == 0.0);
+    CHECK (editor::wheelTurn (0.2f, -0.1f, true) == doctest::Approx (-0.1));
+
+    Opened opened;
+    auto* gain = columnControl<editor::ParamDial> (opened.window->editorRoot(), 0, P::gain);
+    REQUIRE (gain != nullptr);
+
+    juce::MouseWheelDetails wheel;
+    wheel.deltaX = 0.5f;
+    wheel.deltaY = 0.0f;
+    wheel.isReversed = wheel.isSmooth = wheel.isInertial = false;
+
+    const auto at = juce::Point<float> (10.0f, 30.0f);
+    gain->mouseWheelMove (eventAt (*gain, at, at, juce::ModifierKeys()), wheel);
+    CHECK (get (opened.processor, 0, P::gain) == doctest::Approx (0.0));
+    gain->mouseWheelMove (eventAt (*gain, at, at, juce::ModifierKeys::shiftModifier), wheel);
+    CHECK (get (opened.processor, 0, P::gain) == doctest::Approx (0.5 * 0.1 * 0.1 * 60.0).epsilon (1.0e-3));
+}
+
+TEST_CASE ("editor: a screen reader finds the controls by name, value and action")
+{
+    Opened opened;
+    auto& processor = opened.processor;
+    auto& root = opened.window->editorRoot();
+    set (processor, 0, P::on, 1.0);
+    set (processor, 0, P::gmode, static_cast<double> (dsp::GainMode::dynamic));
+    root.selectBand (0);
+    opened.refresh();
+
+    // A dial is a slider in the parameter's units.
+    auto* gain = columnControl<editor::ParamDial> (root, 0, P::gain);
+    REQUIRE (gain != nullptr);
+    CHECK (gain->getTitle() == "Band 1 Gain");
+
+    const auto slider = gain->createAccessibilityHandler();
+    CHECK (slider->getRole() == juce::AccessibilityRole::slider);
+    auto* value = slider->getValueInterface();
+    REQUIRE (value != nullptr);
+    value->setValue (4.5);
+    CHECK (get (processor, 0, P::gain) == doctest::Approx (4.5));
+    CHECK (value->getCurrentValueAsString() == "+4.5 dB");
+    value->setValueAsString ("-3 dB");
+    CHECK (value->getCurrentValue() == doctest::Approx (-3.0));
+
+    // Listen: one press latches it, the next lets go.
+    auto& listen = root.footPanel().listenButton();
+    CHECK (listen.getTitle() == "Listen");
+    const auto button = listen.createAccessibilityHandler();
+    CHECK_FALSE (button->getCurrentState().isChecked());
+    CHECK (button->getActions().invoke (juce::AccessibilityActionType::press));
+    CHECK (processor.listen() == 0);
+    CHECK (button->getCurrentState().isChecked());
+    CHECK (button->getActions().invoke (juce::AccessibilityActionType::press));
+    CHECK (processor.listen() == -1);
+
+    // The channels, one element each.
+    auto& cells = root.footPanel().channelCells();
+    REQUIRE (cells.getNumChildComponents() == 2);
+    auto* right = cells.getChildComponent (1);
+    CHECK (right->getTitle() == "Channel R");
+    CHECK (right->getBounds() == cells.cellBounds (1));
+    const auto cell = right->createAccessibilityHandler();
+    CHECK (cell->getCurrentState().isChecked());
+    CHECK (cell->getActions().invoke (juce::AccessibilityActionType::press));
+    CHECK (processor.bandChannelsLeftOut (0) == 2u);
+    CHECK_FALSE (cell->getCurrentState().isChecked());
 }
 
 TEST_CASE ("editor: a pick in a dropdown holds, even when the editor refreshes before the box tells of it")

@@ -232,7 +232,7 @@ namespace likyubench
 
             cpu_set_t set;
             CPU_ZERO (&set);
-            CPU_SET (chosen, &set);
+            CPU_SET (static_cast<std::size_t> (chosen), &set);
             const auto pinned = sched_setaffinity (0, sizeof (set), &set) == 0;
 
             char text[128];

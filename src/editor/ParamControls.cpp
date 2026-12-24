@@ -16,7 +16,9 @@
 
 #include "ParamControls.h"
 
+#include "Accessibility.h"
 #include "Palette.h"
+#include "QGestures.h"
 
 #include <core/ValueText.h>
 #include <dsp/Math.h>
@@ -57,6 +59,8 @@ namespace likyu::editor
     ParamControl::ParamControl (Host& hostIn, int indexIn, juce::String labelIn, juce::Colour accentIn)
         : host (hostIn), index (indexIn), label (std::move (labelIn)), accent (accentIn)
     {
+        // "Band 3 Gain": for a screen reader, which does not see the column.
+        setTitle (juce::String (spec().name));
     }
 
     const dsp::ParamSpec& ParamControl::spec() const
@@ -108,13 +112,10 @@ namespace likyu::editor
         text.setMinimumHorizontalScale (0.7f);
         text.setEditable (true, false, false);
 
-        // Typed, with or without its unit; clamped to the range by the reader.
-        text.onTextChange = [this]
-        {
-            setOnce (core::valueFromText (spec(), text.getText()));
-            text.setText (core::valueText (spec(), value()), juce::dontSendNotification);
-        };
+        text.onTextChange = [this] { typed (text.getText()); };
 
+        // The control says its value itself.
+        text.setAccessible (false);
         addAndMakeVisible (text);
     }
 
@@ -127,16 +128,94 @@ namespace likyu::editor
     {
         const auto now = normalised();
 
-        if (read && dsp::exactlyEqual (now, shown))
-            return;
+        if (! read || ! dsp::exactlyEqual (now, shown))
+        {
+            shown = now;
+            read = true;
+            textChanged();
+            repaint();
+        }
 
-        shown = now;
-        read = true;
+        // Held back while it was being typed over, and the typing cancelled or left as it was.
+        if (textDue)
+            textChanged();
+    }
+
+    juce::String ContinuousControl::shownText() const
+    {
+        return core::valueText (spec(), value());
+    }
+
+    void ContinuousControl::textChanged()
+    {
+        textDue = true;
 
         if (! text.isBeingEdited())
-            text.setText (core::valueText (spec(), value()), juce::dontSendNotification);
+            writeText();
+    }
 
-        repaint();
+    void ContinuousControl::writeText()
+    {
+        textDue = false;
+        text.setText (shownText(), juce::dontSendNotification);
+
+        if (auto* handler = getAccessibilityHandler())
+            handler->notifyAccessibilityEvent (juce::AccessibilityEvent::valueChanged);
+    }
+
+    /*  With or without its unit, and with the ± that a span shows; clamped to
+        the range by the reader. The text is then the value's again, whether
+        the value moved, stayed or could not be read. */
+    void ContinuousControl::typed (const juce::String& newText)
+    {
+        if (const auto wanted = core::valueFromText (spec(), newText.removeCharacters (juce::String::fromUTF8 ("\xc2\xb1"))))
+            commit (*wanted);
+
+        writeText();
+    }
+
+    namespace
+    {
+        /** A continuous control as a screen reader takes it: a slider in the parameter's units. */
+        class SliderValue final : public juce::AccessibilityValueInterface
+        {
+        public:
+            SliderValue (ContinuousControl& controlIn, Host& hostIn, const dsp::ParamSpec& specIn)
+                : control (controlIn), host (hostIn), spec (specIn)
+            {
+            }
+
+            bool isReadOnly() const override                            { return false; }
+            double getCurrentValue() const override                     { return host.valueOf (control.parameterIndex()); }
+            juce::String getCurrentValueAsString() const override       { return control.shownText(); }
+            void setValueAsString (const juce::String& newText) override { control.typed (newText); }
+
+            void setValue (double newValue) override
+            {
+                const auto index = control.parameterIndex();
+                host.beginGesture (index);
+                host.setValue (index, std::clamp (newValue, spec.minimum, spec.maximum));
+                host.endGesture (index);
+                control.refresh();
+            }
+
+            AccessibleValueRange getRange() const override
+            {
+                return { { spec.minimum, spec.maximum }, 0.01 * (spec.maximum - spec.minimum) };
+            }
+
+        private:
+            ContinuousControl& control;
+            Host& host;
+            const dsp::ParamSpec& spec;
+        };
+    }
+
+    std::unique_ptr<juce::AccessibilityHandler> ContinuousControl::createAccessibilityHandler()
+    {
+        return std::make_unique<juce::AccessibilityHandler> (
+            *this, juce::AccessibilityRole::slider, juce::AccessibilityActions {},
+            juce::AccessibilityHandler::Interfaces { std::make_unique<SliderValue> (*this, host, spec()) });
     }
 
     void ContinuousControl::beginDrag()
@@ -163,23 +242,71 @@ namespace likyu::editor
         }
     }
 
-    void ContinuousControl::mouseUp (const juce::MouseEvent&)
+    //==========================================================================
+    ContinuousControl::PointerKey ContinuousControl::keyOf (const juce::MouseEvent& e) noexcept
     {
-        endDrag();
+        return { e.source.isTouch(), e.source.getIndex() };
     }
 
-    void ContinuousControl::mouseDoubleClick (const juce::MouseEvent&)
+    void ContinuousControl::mouseDown (const juce::MouseEvent& e)
     {
+        // A pointer whose release never came is let go at the next lone press, as on the curve.
+        if (juce::Desktop::getInstance().getNumDraggingMouseSources() <= 1)
+            endDrag();
+
+        pointerDown (keyOf (e), e.position, e.mods);
+    }
+
+    void ContinuousControl::mouseDrag (const juce::MouseEvent& e)
+    {
+        pointerMoved (keyOf (e), e.position, e.mods);
+    }
+
+    void ContinuousControl::mouseUp (const juce::MouseEvent& e)
+    {
+        pointerUp (keyOf (e));
+    }
+
+    /*  Two fingers on one dial: the angle from the one to the other is not a
+        turn, and read as one it threw the value across its range. */
+    void ContinuousControl::pointerDown (PointerKey key, juce::Point<float> at, juce::ModifierKeys mods)
+    {
+        if (dragging && holder != key)
+            return;
+
+        holder = key;
+        pressed (at, mods);
+    }
+
+    void ContinuousControl::pointerMoved (PointerKey key, juce::Point<float> at, juce::ModifierKeys mods)
+    {
+        if (dragging && holder == key)
+            moved (at, mods);
+    }
+
+    void ContinuousControl::pointerUp (PointerKey key)
+    {
+        if (holder == key)
+            endDrag();
+    }
+
+    void ContinuousControl::mouseDoubleClick (const juce::MouseEvent& e)
+    {
+        if (dragging && holder != keyOf (e))
+            return;
+
         endDrag();
         setOnce (spec().defaultValue);
     }
 
     void ContinuousControl::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
     {
-        if (! (std::abs (wheel.deltaY) > 0.0f) || dragging)
+        const auto turn = wheelTurn (wheel.deltaX, wheel.deltaY, e.mods.isShiftDown());
+
+        if (! (std::abs (turn) > 0.0) || dragging)
             return;
 
-        const auto step = static_cast<double> (wheel.deltaY) * wheelStep * (e.mods.isShiftDown() ? fineFactor : 1.0);
+        const auto step = turn * wheelStep * (e.mods.isShiftDown() ? fineFactor : 1.0);
         setOnce (dsp::fromNormalised (spec(), std::clamp (normalised() + step, 0.0, 1.0)));
     }
 
@@ -254,9 +381,9 @@ namespace likyu::editor
         g.fillEllipse (centre.x + track * std::sin (now) - dot, centre.y - track * std::cos (now) - dot, 2.0f * dot, 2.0f * dot);
     }
 
-    void ParamDial::mouseDown (const juce::MouseEvent& e)
+    void ParamDial::pressed (juce::Point<float> at, juce::ModifierKeys)
     {
-        const auto fromCentre = e.position - dialArea().getCentre();
+        const auto fromCentre = at - dialArea().getCentre();
 
         beginDrag();
         fromNormalised = shown;
@@ -264,13 +391,10 @@ namespace likyu::editor
         turned = 0.0;
     }
 
-    void ParamDial::mouseDrag (const juce::MouseEvent& e)
+    void ParamDial::moved (juce::Point<float> at, juce::ModifierKeys mods)
     {
-        if (! dragging)
-            return;
-
         // Round the centre, as WFS-DIY's dial: the angle travelled is the value's travel.
-        const auto fromCentre = e.position - dialArea().getCentre();
+        const auto fromCentre = at - dialArea().getCentre();
         const auto angle = std::atan2 (fromCentre.y, fromCentre.x);
         auto delta = angle - lastAngle;
 
@@ -280,22 +404,11 @@ namespace likyu::editor
             delta += juce::MathConstants<float>::twoPi;
 
         lastAngle = angle;
-        turned += static_cast<double> (delta / arcRange) * (e.mods.isShiftDown() ? fineFactor : 1.0);
+        turned += static_cast<double> (delta / arcRange) * (mods.isShiftDown() ? fineFactor : 1.0);
         dragTo (fromNormalised + turned);
     }
 
     //==========================================================================
-    ParamSpanDial::ParamSpanDial (Host& hostIn, int indexIn, juce::String labelIn, juce::Colour accentIn)
-        : ContinuousControl (hostIn, indexIn, std::move (labelIn), accentIn)
-    {
-        // Typed: the magnitude, whatever sign is typed; the parameter keeps its own.
-        text.onTextChange = [this]
-        {
-            setMagnitude (std::abs (core::valueFromText (spec(), text.getText().removeCharacters (juce::String::fromUTF8 ("\xc2\xb1+")))));
-            refresh();
-        };
-    }
-
     double ParamSpanDial::limit() const
     {
         return std::max (std::abs (spec().minimum), std::abs (spec().maximum));
@@ -320,16 +433,19 @@ namespace likyu::editor
 
         const auto magnitude = std::abs (v);
 
-        if (dsp::exactlyEqual (magnitude, shownMagnitude))
-            return;
+        if (! dsp::exactlyEqual (magnitude, shownMagnitude))
+        {
+            shownMagnitude = magnitude;
+            repaint();
+        }
 
-        shownMagnitude = magnitude;
+        // Its text, which is the magnitude's, with the value's.
+        ContinuousControl::refresh();
+    }
 
-        if (! text.isBeingEdited())
-            text.setText (juce::String::fromUTF8 ("\xc2\xb1") + core::valueText (spec(), magnitude).trimCharactersAtStart ("+"),
-                          juce::dontSendNotification);
-
-        repaint();
+    juce::String ParamSpanDial::shownText() const
+    {
+        return juce::String::fromUTF8 ("\xc2\xb1") + core::valueText (spec(), std::abs (value())).trimCharactersAtStart ("+");
     }
 
     juce::Rectangle<float> ParamSpanDial::dialArea() const
@@ -399,12 +515,12 @@ namespace likyu::editor
         }
     }
 
-    void ParamSpanDial::mouseDown (const juce::MouseEvent& e)
+    void ParamSpanDial::pressed (juce::Point<float> at, juce::ModifierKeys)
     {
-        const auto fromCentre = e.position - dialArea().getCentre();
+        const auto fromCentre = at - dialArea().getCentre();
 
         // The dot nearer the press is the one turned; left of the top, the left one.
-        leftDot = e.position.getDistanceFrom (dotAt (true)) < e.position.getDistanceFrom (dotAt (false))
+        leftDot = at.getDistanceFrom (dotAt (true)) < at.getDistanceFrom (dotAt (false))
                   || (dsp::exactlyEqual (dotAt (true).x, dotAt (false).x) && fromCentre.x < 0.0f);
 
         beginDrag();
@@ -413,12 +529,9 @@ namespace likyu::editor
         turned = 0.0;
     }
 
-    void ParamSpanDial::mouseDrag (const juce::MouseEvent& e)
+    void ParamSpanDial::moved (juce::Point<float> at, juce::ModifierKeys mods)
     {
-        if (! dragging)
-            return;
-
-        const auto fromCentre = e.position - dialArea().getCentre();
+        const auto fromCentre = at - dialArea().getCentre();
         const auto angle = std::atan2 (fromCentre.y, fromCentre.x);
         auto delta = angle - lastAngle;
 
@@ -431,24 +544,29 @@ namespace likyu::editor
 
         // Either dot away from the top widens: the left one turned anticlockwise, the right one clockwise.
         const auto outwards = leftDot ? -delta : delta;
-        turned += static_cast<double> (outwards / (0.5f * arcRange)) * (e.mods.isShiftDown() ? fineFactor : 1.0);
+        turned += static_cast<double> (outwards / (0.5f * arcRange)) * (mods.isShiftDown() ? fineFactor : 1.0);
 
         host.setValue (index, sign * std::clamp (fromMagnitude + turned * limit(), 0.0, limit()));
         refresh();
     }
 
-    void ParamSpanDial::mouseDoubleClick (const juce::MouseEvent&)
+    void ParamSpanDial::mouseDoubleClick (const juce::MouseEvent& e)
     {
+        if (dragging && ! isHeldBy (keyOf (e)))
+            return;
+
         endDrag();
         setMagnitude (std::abs (spec().defaultValue));
     }
 
     void ParamSpanDial::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
     {
-        if (! (std::abs (wheel.deltaY) > 0.0f) || dragging)
+        const auto turn = wheelTurn (wheel.deltaX, wheel.deltaY, e.mods.isShiftDown());
+
+        if (! (std::abs (turn) > 0.0) || dragging)
             return;
 
-        const auto step = static_cast<double> (wheel.deltaY) * wheelStep * (e.mods.isShiftDown() ? fineFactor : 1.0);
+        const auto step = turn * wheelStep * (e.mods.isShiftDown() ? fineFactor : 1.0);
         setMagnitude (std::max (0.0, shownMagnitude) + step * limit());
     }
 
@@ -564,7 +682,7 @@ namespace likyu::editor
         thumb (at);
     }
 
-    void ParamBar::mouseDown (const juce::MouseEvent& e)
+    void ParamBar::pressed (juce::Point<float> at, juce::ModifierKeys mods)
     {
         const auto area = barArea();
 
@@ -572,32 +690,32 @@ namespace likyu::editor
             return;
 
         beginDrag();
-        fine = e.mods.isShiftDown();
-        pressX = e.position.x;
+        fine = mods.isShiftDown();
+        pressX = at.x;
 
         // A press jumps to the pointer, as WFS-DIY's slider; with Shift it moves from where it is.
         if (! fine)
-            dragTo (static_cast<double> ((e.position.x - area.getX()) / area.getWidth()));
+            dragTo (static_cast<double> ((at.x - area.getX()) / area.getWidth()));
 
         fromNormalised = shown;
     }
 
-    void ParamBar::mouseDrag (const juce::MouseEvent& e)
+    void ParamBar::moved (juce::Point<float> at, juce::ModifierKeys mods)
     {
         const auto area = barArea();
 
-        if (! dragging || ! (area.getWidth() > 0.0f))
+        if (! (area.getWidth() > 0.0f))
             return;
 
-        if (e.mods.isShiftDown() != fine)
+        if (mods.isShiftDown() != fine)
         {
-            fine = e.mods.isShiftDown();
-            pressX = e.position.x;
+            fine = mods.isShiftDown();
+            pressX = at.x;
             fromNormalised = shown;
         }
 
-        const auto moved = static_cast<double> ((e.position.x - pressX) / area.getWidth());
-        dragTo (fromNormalised + moved * (fine ? fineFactor : 1.0));
+        const auto travel = static_cast<double> ((at.x - pressX) / area.getWidth());
+        dragTo (fromNormalised + travel * (fine ? fineFactor : 1.0));
     }
 
     //==========================================================================
@@ -614,6 +732,10 @@ namespace likyu::editor
         box.setColour (juce::ComboBox::outlineColourId, palette::controlBorder);
         box.setColour (juce::ComboBox::textColourId, palette::textPrimary);
         box.setColour (juce::ComboBox::arrowColourId, palette::textSecondary);
+
+        // The box is what a screen reader meets, by the parameter's name.
+        box.setTitle (getTitle());
+        setTitle ({});
 
         box.onChange = [this] { setOnce (static_cast<double> (box.getSelectedItemIndex())); };
         addAndMakeVisible (box);
@@ -692,6 +814,14 @@ namespace likyu::editor
         on = now;
         read = true;
         repaint();
+
+        if (auto* handler = getAccessibilityHandler())
+            handler->notifyAccessibilityEvent (juce::AccessibilityEvent::valueChanged);
+    }
+
+    std::unique_ptr<juce::AccessibilityHandler> ParamToggle::createAccessibilityHandler()
+    {
+        return makeToggleHandler (*this, [this] { return on; }, [this] { setOnce (on ? 0.0 : 1.0); });
     }
 
     void ParamToggle::paint (juce::Graphics& g)

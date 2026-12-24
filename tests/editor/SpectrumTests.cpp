@@ -71,7 +71,7 @@ TEST_CASE ("spectrum: a full-scale sine reads its tilted level at its frequency,
 
     // The tilt: three octaves under 1 kHz, 9 dB under; two over, 6 dB over. Neither is on a bin at
     // 48 kHz: the Hann window's 1.4 dB between bins again.
-    for (const auto [hz, tilted] : { std::pair { 125.0, -9.0 }, std::pair { 4000.0, 6.0 } })
+    for (const auto& [hz, tilted] : { std::pair { 125.0, -9.0 }, std::pair { 4000.0, 6.0 } })
     {
         const auto level = levelAt (spectrum, sine (hz, 1.0), hz);
         INFO (hz << " Hz: " << level << " dB");

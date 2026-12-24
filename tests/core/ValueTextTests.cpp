@@ -47,7 +47,9 @@ namespace
 
     double read (const char* id, const char* t)
     {
-        return core::valueFromText (spec (id), t);
+        const auto value = core::valueFromText (spec (id), juce::String::fromUTF8 (t));
+        REQUIRE (value.has_value());
+        return *value;
     }
 }
 
@@ -99,6 +101,26 @@ TEST_CASE ("value text: what a user types is read with or without its unit, a k,
     CHECK (read ("b1_ttime", "1.5x") == doctest::Approx (1.5));
 }
 
+TEST_CASE ("value text: a typographic minus and spaces between digits are read; a text with no number names no value")
+{
+    INFO ("locale in effect: " << std::string (likyutest::appliedLocaleName()));
+
+    CHECK (read ("b1_thresh", "\xe2\x88\x92" "12 dB") == doctest::Approx (-12.0));
+    CHECK (read ("b1_gain", "- 3") == doctest::Approx (-3.0));
+    CHECK (read ("b1_gain", " .5 ") == doctest::Approx (0.5));
+    CHECK (read ("b1_freq", "10 000 Hz") == doctest::Approx (10000.0));
+    CHECK (read ("b1_freq", "10\xc2\xa0" "000 Hz") == doctest::Approx (10000.0));
+    CHECK (read ("b1_freq", "10\xe2\x80\xaf" "000") == doctest::Approx (10000.0));
+    CHECK (read ("b1_freq", "0") == doctest::Approx (20.0));            // a number, clamped
+
+    for (const auto* t : { "", "   ", "abc", "Hz", "-", ".", "+ dB", "-.k", "nan", "inf", "-inf" })
+    {
+        INFO ("text \"" << std::string (t) << "\"");
+        CHECK_FALSE (core::valueFromText (spec ("b1_thresh"), t).has_value());
+        CHECK_FALSE (core::valueFromText (spec ("b1_freq"), t).has_value());
+    }
+}
+
 TEST_CASE ("value text: every continuous parameter reads back what it shows, to the precision shown")
 {
     for (const auto& s : dsp::parameterTable())
@@ -110,7 +132,7 @@ TEST_CASE ("value text: every continuous parameter reads back what it shows, to 
         {
             const auto value = dsp::fromNormalised (s, i / 20.0);
             const auto shown = core::valueText (s, value);
-            const auto back = core::valueFromText (s, shown);
+            const auto back = core::valueFromText (s, shown).value_or (1.0e9);
 
             INFO ("id " << s.id << ", value " << value << ", shown \"" << shown.toStdString() << "\"");
 

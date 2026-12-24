@@ -83,7 +83,7 @@ namespace
     {
         for (std::size_t lane = 0; lane < N; ++lane)
         {
-            const auto bothNotNumbers = a[lane] != a[lane] && b[lane] != b[lane];
+            const auto bothNotNumbers = std::isnan (a[lane]) && std::isnan (b[lane]);
 
             if (! bothNotNumbers && std::memcmp (&a[lane], &b[lane], sizeof (float)) != 0)
                 return false;
@@ -240,7 +240,7 @@ namespace
     {
         for (std::size_t lane = 0; lane < N; ++lane)
         {
-            const auto bothNotNumbers = a[lane] != a[lane] && b[lane] != b[lane];
+            const auto bothNotNumbers = std::isnan (a[lane]) && std::isnan (b[lane]);
 
             if (! bothNotNumbers && std::memcmp (&a[lane], &b[lane], sizeof (double)) != 0)
                 return false;

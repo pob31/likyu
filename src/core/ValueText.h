@@ -30,8 +30,10 @@
         none  "0.71" (Q, ratio)
 
     Reading accepts the number with or without its unit, "k" or "kHz" for a
-    frequency, "s" for a time in ms, and a decimal comma; the result is
-    clamped to the range. Number text is JUCE's, which does not follow the
+    frequency, "s" for a time in ms, a decimal comma, the typographic minus
+    (U+2212) and spaces between digits ("10 000 Hz"); the result is clamped
+    to the range. A text with no number in it names no value: whoever asked
+    keeps the value it had. Number text is JUCE's, which does not follow the
     C locale: tests/core/ValueTextTests.cpp runs under C and fr_FR.
 
     Choices and toggles carry their own text (the table's choice names).
@@ -41,11 +43,14 @@
 
 #include <juce_core/juce_core.h>
 
+#include <optional>
+
 namespace likyu::core
 {
     /** A continuous parameter's value as text, unit included. */
     juce::String valueText (const dsp::ParamSpec& spec, double value);
 
-    /** The value a text names, in the parameter's units, clamped to its range. */
-    double valueFromText (const dsp::ParamSpec& spec, const juce::String& text);
+    /** The value a text names, in the parameter's units, clamped to its range;
+        none when it has no number ("", "abc"). */
+    std::optional<double> valueFromText (const dsp::ParamSpec& spec, const juce::String& text);
 }

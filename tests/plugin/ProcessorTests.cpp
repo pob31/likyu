@@ -31,7 +31,10 @@
 #include <dsp/rt/RtCheck.h>
 
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -139,6 +142,134 @@ TEST_CASE ("processor: the host sees the table, 284 parameters in real units, th
     }
 
     CHECK (processor.getBypassParameter() == &processor.parameterAt (dsp::indexOf (dsp::GlobalParam::bypass)));
+}
+
+TEST_CASE ("processor: in LV2 no bypass parameter is offered, so that the wrapper does not write the host's port over the plugin's own")
+{
+    const auto offered = [] (juce::AudioProcessor::WrapperType type)
+    {
+        juce::AudioProcessor::setTypeOfNextNewPlugin (type);
+        const LikyuProcessor processor;
+        juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+        return processor.getBypassParameter() != nullptr;
+    };
+
+    CHECK_FALSE (offered (juce::AudioProcessor::wrapperType_LV2));
+    CHECK (offered (juce::AudioProcessor::wrapperType_VST3));
+    CHECK (offered (juce::AudioProcessor::wrapperType_AudioUnit));
+}
+
+TEST_CASE ("processor: a lookahead changed on another thread delays the next block, and is reported from the message thread")
+{
+    LikyuProcessor processor;
+    processor.setRateAndBufferSizeDetails (48000.0, 64);
+    processor.prepareToPlay (48000.0, 64);
+
+    // As LV2's run() and VST3's process() do: no allocation there, and no message posted.
+    std::uint64_t violations = 1;
+    std::thread audio ([&processor, &violations]
+    {
+        const auto before = dsp::rt::violations();
+        {
+            const dsp::rt::ScopedRealtimeCheck realtime;
+            setLookahead (processor, 2);
+        }
+        violations = dsp::rt::violations() - before;
+    });
+    audio.join();
+
+    CHECK (violations == 0);
+    CHECK (measuredDelay (processor, false) == 48);
+
+    // The timer's callback, which is due within a tenth of a second (no message loop runs here).
+    CHECK (processor.getLatencySamples() == 0);
+
+    for (int i = 0; i < 100 && processor.getLatencySamples() == 0; ++i)
+    {
+        juce::Thread::sleep (20);
+        juce::Timer::callPendingTimersSynchronously();
+    }
+
+    CHECK (processor.getLatencySamples() == 48);
+}
+
+TEST_CASE ("processor: channel sets edited before the first prepareToPlay, or not changed by the edit, keep the others; a change tells the host, once")
+{
+    struct Watcher final : juce::AudioProcessorListener
+    {
+        void audioProcessorParameterChanged (juce::AudioProcessor*, int, float) override {}
+        void audioProcessorChanged (juce::AudioProcessor*, const ChangeDetails& details) override
+        {
+            changes += details.nonParameterStateChanged ? 1 : 0;
+        }
+
+        int changes = 0;
+    };
+
+    core::BandChannels lists;
+    lists.layout = "L R";
+    lists.channels = 2;
+    lists.leftOut[0] = 2u;
+
+    LikyuProcessor processor;
+    Watcher watcher;
+    processor.addListener (&watcher);
+    processor.setBandChannels (lists);
+
+    // Not prepared: the layout is known all the same.
+    CHECK (processor.bandChannelsLeftOut (0) == 2u);
+    CHECK (watcher.changes == 0);
+    processor.setBandChannelsLeftOut (5, 1u);
+    CHECK (processor.bandChannelsLeftOut (0) == 2u);
+    CHECK (processor.bandChannelsLeftOut (5) == 1u);
+    CHECK (watcher.changes == 1);
+
+    // The same again: nothing to say.
+    processor.setBandChannelsLeftOut (5, 1u);
+    CHECK (watcher.changes == 1);
+
+    // A state load says nothing of its own.
+    juce::MemoryBlock chunk;
+    processor.getStateInformation (chunk);
+    processor.setStateInformation (chunk.getData(), static_cast<int> (chunk.getSize()));
+    CHECK (watcher.changes == 1);
+    CHECK (processor.bandChannelsLeftOut (5) == 1u);
+
+    // Lists made for another layout survive a band put back to what it is here (Reset), not a change.
+    lists.layout = "L R C Lfe Ls Rs";
+    lists.channels = 6;
+    lists.leftOut[0] = 8u;
+    processor.setBandChannels (lists);
+    processor.setBandChannelsLeftOut (2, 0u);
+    CHECK (processor.getBandChannels() == lists);
+    processor.setBandChannelsLeftOut (2, 1u);
+    CHECK (processor.getBandChannels().layout == "L R");
+
+    processor.removeListener (&watcher);
+}
+
+TEST_CASE ("processor: a chunk past the size limit is refused unread")
+{
+    LikyuProcessor processor;
+    processor.setValue (dsp::indexOf (0, dsp::BandParam::gain), 6.0);
+
+    const auto chunk = [] (int padding)
+    {
+        return "{ \"version\": 1, \"parameters\": {}, \"padding\": \"" + std::string (static_cast<std::size_t> (padding), 'x') + "\" }";
+    };
+
+    const auto tooLarge = chunk (core::StateChunk::maximumBytes);
+    processor.setStateInformation (tooLarge.data(), static_cast<int> (tooLarge.size()));
+    CHECK (processor.valueOf (dsp::indexOf (0, dsp::BandParam::gain)) == doctest::Approx (6.0));
+
+    const auto large = chunk (core::StateChunk::maximumBytes - 100);
+    processor.setStateInformation (large.data(), static_cast<int> (large.size()));
+    CHECK (processor.valueOf (dsp::indexOf (0, dsp::BandParam::gain)) == doctest::Approx (0.0));
+
+    // What this build writes is far below it.
+    juce::MemoryBlock own;
+    LikyuProcessor().getStateInformation (own);
+    CHECK (static_cast<int> (own.getSize()) * 10 < core::StateChunk::maximumBytes);
 }
 
 TEST_CASE ("processor: a logarithmic parameter spends as much of the host's range on each octave")
@@ -476,6 +607,12 @@ TEST_CASE ("processor: a host reads each value with its unit, and reads typed te
     CHECK (frequency.convertFrom0to1 (frequency.getValueForText ("2k")) == doctest::Approx (2000.0f));
     CHECK (gain.convertFrom0to1 (gain.getValueForText ("+3 dB")) == doctest::Approx (3.0f));
 
+    // A text with no number in it is the value there is, not 0.
+    processor.setValue (dsp::indexOf (0, dsp::BandParam::freq), 440.0);
+
+    for (const auto* text : { "", "abc", " Hz" })
+        CHECK (frequency.convertFrom0to1 (frequency.getValueForText (text)) == doctest::Approx (440.0f));
+
     // Choices and toggles keep the table's names.
     auto& type = processor.parameterAt (dsp::indexOf (0, dsp::BandParam::type));
     CHECK (type.getText (type.convertTo0to1 (3.0f), 64).toStdString() == "High-pass");
@@ -602,6 +739,23 @@ TEST_CASE ("processor: layouts, every channel as if it ran alone, the sidechain 
             }
         }
     }
+}
+
+TEST_CASE ("processor: an allocation of JUCE's own, by malloc, is counted where the platform lets it be")
+{
+    namespace rt = likyu::dsp::rt;
+
+    if (! rt::isCountingMalloc())
+        return;
+
+    rt::resetCounts();
+    {
+        const rt::ScopedRealtimeCheck realtime;
+        const juce::AudioBuffer<float> buffer (2, 512);
+        CHECK_NOTHROW (juce::ignoreUnused (buffer.getNumChannels()));
+    }
+    CHECK (rt::violations() >= 1);
+    rt::resetCounts();
 }
 
 TEST_CASE ("processor: 500 blocks with every band on and parameters moving allocate nothing")

@@ -25,6 +25,7 @@ add_library(likyu_editor INTERFACE)
 add_library(likyu::editor ALIAS likyu_editor)
 
 target_sources(likyu_editor INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/Accessibility.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/CurveGeometry.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/CurveView.h"
     "${CMAKE_CURRENT_SOURCE_DIR}/CurveView.cpp"

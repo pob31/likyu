@@ -98,7 +98,10 @@ namespace likyu
                 print after the text. */
             const auto* s = &spec;
 
-            return std::make_unique<juce::AudioParameterFloat> (
+            // The reader below answers with the parameter's own value when a text names none.
+            const auto self = std::make_shared<const juce::AudioParameterFloat*> (nullptr);
+
+            auto parameter = std::make_unique<juce::AudioParameterFloat> (
                 id, name, rangeFor (spec), static_cast<float> (spec.defaultValue),
                 juce::AudioParameterFloatAttributes()
                     .withAutomatable (spec.automatable)
@@ -107,10 +110,16 @@ namespace likyu
                         const auto text = core::valueText (*s, static_cast<double> (value));
                         return maximumLength > 0 ? text.substring (0, maximumLength) : text;
                     })
-                    .withValueFromStringFunction ([s] (const juce::String& text)
+                    .withValueFromStringFunction ([s, self] (const juce::String& text)
                     {
-                        return static_cast<float> (core::valueFromText (*s, text));
+                        if (const auto value = core::valueFromText (*s, text))
+                            return static_cast<float> (*value);
+
+                        return *self != nullptr ? (*self)->get() : static_cast<float> (s->defaultValue);
                     }));
+
+            *self = parameter.get();
+            return parameter;
         }
     }
 
@@ -154,12 +163,19 @@ namespace likyu
         }
 
         parameterAt (dsp::indexOf (dsp::GlobalParam::lookahead)).addListener (this);
+
+        /*  The layout from the start: JUCE calls processorLayoutsChanged only
+            when a host asks for another than the default, and an editor may
+            be used before the first prepareToPlay. */
+        updateLayout();
+
+        startTimer (latencyPollMs);
     }
 
     LikyuProcessor::~LikyuProcessor()
     {
+        stopTimer();
         parameterAt (dsp::indexOf (dsp::GlobalParam::lookahead)).removeListener (this);
-        cancelPendingUpdate();
     }
 
     //==========================================================================
@@ -196,8 +212,17 @@ namespace likyu
         return new EditorWindow (*this);
     }
 
+    /*  JUCE's LV2 wrapper sets this parameter from the host's `enabled` port
+        before every block (juce_audio_plugin_client_LV2.cpp, run(), at the
+        pin), and a port that is not connected reads as enabled: the editor's
+        Bypass, or one loaded with a session, was undone within a block.
+        Without it the wrapper calls processBlockBypassed while the port is
+        off, and leaves the parameter alone. */
     juce::AudioProcessorParameter* LikyuProcessor::getBypassParameter() const
     {
+        if (wrapperType == wrapperType_LV2)
+            return nullptr;
+
         return &parameterAt (dsp::indexOf (dsp::GlobalParam::bypass));
     }
 
@@ -305,10 +330,24 @@ namespace likyu
     {
         {
             const juce::ScopedLock lock (layoutLock);
-            bandChannels = core::withBand (bandChannels, band, leftOut, layoutName, layoutChannels);
+
+            if (layoutChannels <= 0)
+                return;
+
+            const auto edited = core::withBand (bandChannels, band, leftOut, layoutName, layoutChannels);
+
+            // Nothing changes here (Reset on a band that has every channel): the lists of another layout stay.
+            if (core::effectiveMask (edited, band, layoutName, layoutChannels)
+                == core::effectiveMask (bandChannels, band, layoutName, layoutChannels))
+                return;
+
+            bandChannels = edited;
         }
 
         updateBandMasks();
+
+        // State, not a parameter: without this no host knows that there is something to save.
+        updateHostDisplay (ChangeDetails().withNonParameterStateChanged (true));
     }
 
     juce::StringArray LikyuProcessor::channelNames() const
@@ -329,25 +368,26 @@ namespace likyu
     void LikyuProcessor::parameterValueChanged (int, float)
     {
         /*  The lookahead is not automatable, so this comes from a control or a
-            state load, as a rule on the message thread. Where it does not, the
-            latency is reported from there all the same, a moment later. */
+            state load, as a rule on the message thread. Where it does not (LV2
+            sets every parameter from run()), the latency is reported from
+            there all the same, a moment later. This may be the audio thread,
+            so it only leaves word that there is something to report. */
         if (juce::MessageManager::existsAndIsCurrentThread())
             updateLatency();
         else
-            triggerAsyncUpdate();
+            latencyToReport.store (true, std::memory_order_release);
     }
 
-    void LikyuProcessor::handleAsyncUpdate()
+    void LikyuProcessor::timerCallback()
     {
-        updateLatency();
+        if (latencyToReport.exchange (false, std::memory_order_acquire))
+            updateLatency();
     }
 
     void LikyuProcessor::updateLatency()
     {
         const auto choice = static_cast<int> (std::lround (valueOf (dsp::indexOf (dsp::GlobalParam::lookahead))));
         const auto samples = dsp::lookaheadSamples (choice, currentSampleRate);
-
-        delaySamples.store (samples, std::memory_order_relaxed);
 
         // The only call of this in the plugin (PRD, Latency). JUCE tells the host when it changes.
         setLatencySamples (samples);
@@ -414,7 +454,10 @@ namespace likyu
         for (int band = 0; band < dsp::numBands; ++band)
             chain.setBandChannels (band, bandMasks[static_cast<std::size_t> (band)].load (std::memory_order_relaxed));
         chain.setListen (listenBand.load (std::memory_order_relaxed));
-        chain.setLookahead (delaySamples.load (std::memory_order_relaxed));
+
+        // The block's own, not the message thread's: an offline render does not wait for that.
+        const auto lookahead = values[static_cast<std::size_t> (dsp::indexOf (dsp::GlobalParam::lookahead))];
+        chain.setLookahead (dsp::lookaheadSamples (static_cast<int> (std::lround (lookahead)), currentSampleRate));
 
         // TEMPORARY: the transient constants of the listening pass, for every band.
         dsp::TransientTimes times;
@@ -467,10 +510,11 @@ namespace likyu
         process (buffer, false);
     }
 
-    /*  JUCE's wrappers call these only when the plugin has no bypass parameter
-        of its own (checked at the pin: VST3, AU, LV2 all test
-        getBypassParameter() first), so with ours a host's bypass arrives as
-        the `bypass` parameter. A host that calls them anyway gets the same:
+    /*  JUCE's wrappers call these only when the plugin offers no bypass
+        parameter (checked at the pin: VST3, AU, LV2 all test
+        getBypassParameter() first). In VST3 and AU a host's bypass arrives as
+        the `bypass` parameter; in LV2, which is offered none, it comes here.
+        Either way it is the same:
         the lookahead stays in the path (PRD, Latency) and the chain
         crossfades to the delayed dry signal. */
     void LikyuProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -497,7 +541,7 @@ namespace likyu
 
     void LikyuProcessor::setStateInformation (const void* data, int sizeInBytes)
     {
-        if (data == nullptr || sizeInBytes <= 0)
+        if (data == nullptr || sizeInBytes <= 0 || sizeInBytes > core::StateChunk::maximumBytes)
             return;
 
         /*  It may come before any prepareToPlay (Bitwig) or just after the

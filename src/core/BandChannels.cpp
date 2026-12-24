@@ -17,6 +17,7 @@
 #include "BandChannels.h"
 
 #include <cmath>
+#include <optional>
 
 namespace likyu::core
 {
@@ -28,16 +29,19 @@ namespace likyu::core
 
         constexpr int maxIndex = 64;
 
-        bool isWhole (const juce::var& v)
+        /** A whole number from 0 to `most`, or none. Compared as a double,
+            before any conversion: 4294967298 is not 2, and 1e300 is no int. */
+        std::optional<int> wholeUpTo (const juce::var& v, int most)
         {
-            if (v.isInt() || v.isInt64())
-                return true;
-
-            if (! v.isDouble())
-                return false;
+            if (! (v.isInt() || v.isInt64() || v.isDouble()))
+                return std::nullopt;
 
             const auto d = static_cast<double> (v);
-            return std::isfinite (d) && juce::exactlyEqual (d, std::round (d));
+
+            if (! (d >= 0.0 && d <= static_cast<double> (most)) || ! juce::exactlyEqual (d, std::round (d)))
+                return std::nullopt;
+
+            return static_cast<int> (d);
         }
 
         std::uint64_t allOf (int channels) noexcept
@@ -72,6 +76,12 @@ namespace likyu::core
         if (band >= 0 && band < dsp::numBands)
             result.leftOut[static_cast<std::size_t> (band)] = leftOut & allOf (currentChannels);
 
+        if (lists.layout == currentLayout && lists.channels == currentChannels)
+        {
+            result.surplusBands = lists.surplusBands;
+            result.unknownMembers = lists.unknownMembers;
+        }
+
         return result;
     }
 
@@ -90,10 +100,16 @@ namespace likyu::core
             bands.add (juce::var (indices));
         }
 
+        bands.addArray (lists.surplusBands);
+
         juce::DynamicObject::Ptr object = new juce::DynamicObject();
         object->setProperty (layoutKey, lists.layout);
         object->setProperty (channelsKey, lists.channels);
         object->setProperty (bandsKey, bands);
+
+        for (const auto& member : lists.unknownMembers)
+            object->setProperty (member.name, member.value);
+
         return juce::var (object.get());
     }
 
@@ -103,15 +119,15 @@ namespace likyu::core
             return false;
 
         const auto layout = v.getProperty (layoutKey, juce::var());
-        const auto channels = v.getProperty (channelsKey, juce::var());
+        const auto channels = wholeUpTo (v.getProperty (channelsKey, juce::var()), maxIndex);
         const auto bands = v.getProperty (bandsKey, juce::var());
 
-        if (! layout.isString() || ! isWhole (channels) || ! bands.isArray())
+        if (! layout.isString() || ! channels.has_value() || ! bands.isArray())
             return false;
 
         BandChannels read;
         read.layout = layout.toString();
-        read.channels = juce::jlimit (0, maxIndex, static_cast<int> (channels));
+        read.channels = *channels;
 
         const auto& array = *bands.getArray();
 
@@ -123,16 +139,17 @@ namespace likyu::core
                 continue;
 
             for (const auto& index : *indices.getArray())
-            {
-                if (! isWhole (index))
-                    continue;
-
-                const auto c = static_cast<juce::int64> (index);
-
-                if (c >= 0 && c < maxIndex)
-                    read.leftOut[static_cast<std::size_t> (b)] |= std::uint64_t (1) << c;
-            }
+                if (const auto c = wholeUpTo (index, maxIndex - 1))
+                    read.leftOut[static_cast<std::size_t> (b)] |= std::uint64_t (1) << *c;
         }
+
+        for (int b = dsp::numBands; b < array.size(); ++b)
+            read.surplusBands.add (array.getReference (b));
+
+        if (const auto* object = v.getDynamicObject())
+            for (const auto& member : object->getProperties())
+                if (member.name != layoutKey && member.name != channelsKey && member.name != bandsKey)
+                    read.unknownMembers.set (member.name, member.value);
 
         lists = read;
         return true;

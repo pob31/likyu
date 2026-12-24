@@ -53,7 +53,14 @@ namespace likyu::editor
         return clampedQ (fromQ * fromDistance / distance);
     }
 
-    /** Q after a wheel movement of `wheel` (JUCE's deltaY). */
+    /** How far a wheel turned. macOS sends an ordinary mouse's wheel with
+        Shift down, which is a fine turn here, as a sideways one. */
+    inline double wheelTurn (float deltaX, float deltaY, bool shift) noexcept
+    {
+        return static_cast<double> (shift && ! (std::abs (deltaY) > 0.0f) ? deltaX : deltaY);
+    }
+
+    /** Q after a wheel movement of `wheel` (wheelTurn above). */
     inline double turnedQ (double q, double wheel, bool pinch, bool fine) noexcept
     {
         const auto step = fine ? 1.01 : 1.1;

@@ -77,9 +77,9 @@ namespace likyu
         }
     }
 
-    EditorWindow::EditorWindow (LikyuProcessor& processor)
-        : juce::AudioProcessorEditor (processor),
-          root (std::make_unique<editor::EditorRoot> (hostFor (processor)))
+    EditorWindow::EditorWindow (LikyuProcessor& owner)
+        : juce::AudioProcessorEditor (owner),
+          root (std::make_unique<editor::EditorRoot> (hostFor (owner)))
     {
         addAndMakeVisible (*root);
 

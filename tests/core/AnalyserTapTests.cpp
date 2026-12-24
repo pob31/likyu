@@ -25,6 +25,7 @@
 #include <core/AnalyserTap.h>
 
 #include <atomic>
+#include <cmath>
 #include <thread>
 #include <vector>
 
@@ -92,6 +93,34 @@ TEST_CASE ("analyser tap: off writes nothing; on, the mean of the channels, the 
     CHECK_FALSE (tap.read (core::AnalyserTap::input, latest.data(), core::AnalyserTap::capacity + 1));
 }
 
+TEST_CASE ("analyser tap: turned on again, what was written before is not read")
+{
+    core::AnalyserTap tap;
+    std::vector<float> loud (200, 1.0f), quiet (200, 0.0f), out (200);
+    const float* loudOnes[] = { loud.data() };
+    const float* quietOnes[] = { quiet.data() };
+
+    tap.setEnabled (true);
+    tap.write (core::AnalyserTap::input, loudOnes, 1, 200);
+    tap.write (core::AnalyserTap::sidechain, loudOnes, 1, 200);
+    REQUIRE (tap.read (core::AnalyserTap::input, out.data(), 100));
+
+    tap.setEnabled (false);
+    tap.setEnabled (true);
+    CHECK_FALSE (tap.read (core::AnalyserTap::input, out.data(), 100));
+    CHECK_FALSE (tap.isPresent (core::AnalyserTap::sidechain));
+
+    tap.write (core::AnalyserTap::input, quietOnes, 1, 99);
+    CHECK_FALSE (tap.read (core::AnalyserTap::input, out.data(), 100));
+    tap.write (core::AnalyserTap::input, quietOnes, 1, 1);
+    REQUIRE (tap.read (core::AnalyserTap::input, out.data(), 100));
+    CHECK (out[0] == 0.0f);
+
+    // Turned on while on: nothing is forgotten.
+    tap.setEnabled (true);
+    CHECK (tap.read (core::AnalyserTap::input, out.data(), 100));
+}
+
 TEST_CASE ("analyser tap: a reader beside a writer gets the latest samples in order, or nothing")
 {
     core::AnalyserTap tap;
@@ -129,7 +158,7 @@ TEST_CASE ("analyser tap: a reader beside a writer gets the latest samples in or
         ++reads;
 
         for (int i = 1; i < count; ++i)
-            if (out[static_cast<std::size_t> (i)] != out[static_cast<std::size_t> (i - 1)] + 1.0f)
+            if (std::abs (out[static_cast<std::size_t> (i)] - out[static_cast<std::size_t> (i - 1)] - 1.0f) > 0.0f)
             {
                 ++broken;
                 break;

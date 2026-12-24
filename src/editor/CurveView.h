@@ -89,6 +89,16 @@ namespace likyu::editor
         const std::vector<double>& inputSpectrum() const noexcept       { return shownInput; }
         const std::vector<double>& sidechainSpectrum() const noexcept   { return shownSidechain; }
 
+        /** The milliseconds it goes by, JUCE's counter unless told otherwise: for a test. */
+        void setClock (std::function<juce::uint32()> newClock)          { clock = std::move (newClock); }
+
+        /** The host is processing: its meters and its spectrum are of now. */
+        bool isMetering() const noexcept        { return processing; }
+
+        /** With no new block for this long the host has stopped processing:
+            the meters are not running, and the spectrum falls. */
+        static constexpr int staleAfterMs = 200;
+
         /** The band the strip shows, from 0. */
         int selectedBand() const noexcept       { return selected; }
         void selectBand (int band);
@@ -186,6 +196,11 @@ namespace likyu::editor
         std::vector<float> samples;
         std::vector<double> levels, shownInput, shownSidechain;
         juce::uint32 lastSpectrumAt = 0;
+
+        std::function<juce::uint32()> clock { [] { return juce::Time::getMillisecondCounter(); } };
+        std::uint64_t lastBlock = 0;        // the meters' newest block, and when it was new
+        juce::uint32 lastBlockAt = 0;
+        bool processing = false;
         bool liveDiffers = false;
 
         int selected = 0;

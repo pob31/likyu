@@ -22,7 +22,17 @@
 #   likyu_bench       lib/dsp's figures: timing per block, precision (tests/bench/).
 #
 # Both replace operator new (support/RtAllocCounter.cpp), so an allocation inside a
-# realtime region is counted (dsp/rt/RtCheck.h).
+# realtime region is counted (dsp/rt/RtCheck.h); on Linux malloc is wrapped as well, for
+# JUCE's containers, which do not use operator new.
+function(likyu_count_allocations target)
+    target_sources(${target} PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/support/RtAllocCounter.cpp")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT LIKYU_RTSAN)
+        target_compile_definitions(${target} PRIVATE LIKYU_WRAP_MALLOC=1)
+        foreach(f IN ITEMS malloc calloc realloc posix_memalign aligned_alloc)
+            target_link_options(${target} PRIVATE "LINKER:--wrap=${f}")
+        endforeach()
+    endif()
+endfunction()
 
 # ---------------------------------------------------------------------------
 # lib/dsp
@@ -48,8 +58,8 @@ add_executable(likyu_dsp_tests
     dsp/SvfTests.cpp
     dsp/TanTests.cpp
     dsp/TrackTests.cpp
-    dsp/TransientTests.cpp
-    support/RtAllocCounter.cpp)
+    dsp/TransientTests.cpp)
+likyu_count_allocations(likyu_dsp_tests)
 
 # doctest from its own submodule, SYSTEM so its warnings stay off our -Werror.
 target_include_directories(likyu_dsp_tests SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/ThirdParty/doctest")
@@ -80,6 +90,17 @@ add_test(NAME bench.transient.smoke COMMAND likyu_bench time --scenario transien
 add_test(NAME bench.env.smoke COMMAND likyu_bench time --scenario env --seconds 0.2 --warmup 10)
 add_test(NAME bench.track.smoke COMMAND likyu_bench time --scenario track --lookahead 2 --seconds 0.2 --warmup 10)
 add_test(NAME bench.seeding.smoke COMMAND likyu_bench time --scenario seeding --seconds 0.2 --warmup 10)
+
+# The PRD's Denormals row, its timing half: a block of silence after noise takes no longer.
+# Release alone, whose figures mean something; 1.5 is generous, for a runner's own noise,
+# and subnormals would cost far more than that.
+foreach(scenario IN ITEMS decay decaymodes)
+    add_test(NAME bench.${scenario}
+        COMMAND likyu_bench time --scenario ${scenario} --seconds 8 --runs 3 --max-silence-ratio 1.5
+        CONFIGURATIONS Release)
+    set_tests_properties(bench.${scenario} PROPERTIES RUN_SERIAL TRUE)
+endforeach()
+
 add_test(NAME bench.precision.smoke COMMAND likyu_bench precision --seconds 0.5)
 
 # The RTSan job's canary: a violation on purpose, which the sanitizer must die on.
@@ -109,7 +130,6 @@ if(LIKYU_BUILD_PLUGINS)
         editor/PresentationTests.cpp
         editor/SpectrumTests.cpp
         plugin/ProcessorTests.cpp
-        support/RtAllocCounter.cpp
 
         # The processor itself and its editor window, without PluginEntry.cpp: no format
         # wrapper here. The editor's own sources come with likyu::editor.
@@ -117,6 +137,8 @@ if(LIKYU_BUILD_PLUGINS)
         "${PROJECT_SOURCE_DIR}/src/shims/juce/PluginProcessor.cpp"
         "${PROJECT_SOURCE_DIR}/src/shims/juce/EditorWindow.h"
         "${PROJECT_SOURCE_DIR}/src/shims/juce/EditorWindow.cpp")
+
+    likyu_count_allocations(likyu_tests)
 
     target_include_directories(likyu_tests SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/ThirdParty/doctest")
     target_include_directories(likyu_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/shims/juce")

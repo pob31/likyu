@@ -38,9 +38,14 @@
       ParamToggle  a square in the band's colour when on (EQBandToggle)
 
     A value is shown with the table's own text and unit (core/ValueText.h)
-    and can be typed, with or without its unit. Shift is a fine drag, a
-    double click the table's default, the wheel a hundredth of the range.
-    Every change is inside a gesture.
+    and can be typed, with or without its unit; a text with no number in it
+    changes nothing. Shift is a fine drag, a double click the table's
+    default, the wheel a hundredth of the range. Every change is inside a
+    gesture. One pointer turns a control at a time: a second finger on it is
+    ignored until the first is lifted.
+
+    Each has the parameter's name, value and range for a screen reader. None
+    takes the keyboard's focus, which would take the host its own keys.
 
     refresh() is the editor's timer: each control reads its parameter and
     repaints only if it moved.
@@ -51,6 +56,10 @@
 #include <dsp/Parameters.h>
 
 #include <juce_gui_basics/juce_gui_basics.h>
+
+#include <cmath>
+#include <memory>
+#include <utility>
 
 namespace likyu::editor
 {
@@ -92,14 +101,49 @@ namespace likyu::editor
 
         void refresh() override;
 
-        void mouseUp (const juce::MouseEvent&) override;
+        void mouseDown (const juce::MouseEvent&) final;
+        void mouseDrag (const juce::MouseEvent&) final;
+        void mouseUp (const juce::MouseEvent&) final;
         void mouseDoubleClick (const juce::MouseEvent&) override;
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+        /** A pointer: its kind (true for a touch), then its index within the kind. */
+        using PointerKey = std::pair<bool, int>;
+
+        /** What the mouse handlers do, by pointer: for them, and for a test,
+            which has no touch screen. */
+        void pointerDown (PointerKey key, juce::Point<float> at, juce::ModifierKeys mods);
+        void pointerMoved (PointerKey key, juce::Point<float> at, juce::ModifierKeys mods);
+        void pointerUp (PointerKey key);
 
         /** The value last drawn, along the host's 0 to 1. */
         double shownNormalised() const noexcept     { return shown; }
 
+        /** The value as the control says it, and what a typed text does:
+            the value it names is set, or nothing when it names none. */
+        virtual juce::String shownText() const;
+        void typed (const juce::String& newText);
+
+        /** The text under the control, for a test. */
+        juce::Label& valueLabel() noexcept          { return text; }
+
+        std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
+
     protected:
+        /** A press that starts a drag, and its moves; by one pointer until it is let go. */
+        virtual void pressed (juce::Point<float> at, juce::ModifierKeys mods) = 0;
+        virtual void moved (juce::Point<float> at, juce::ModifierKeys mods) = 0;
+
+        /** A typed value, in the parameter's units. */
+        virtual void commit (double value)          { setOnce (value); }
+
+        /** The value moved: its text is rewritten, now or once it is no longer being typed. */
+        void textChanged();
+        void writeText();
+
+        static PointerKey keyOf (const juce::MouseEvent&) noexcept;
+        bool isHeldBy (PointerKey key) const noexcept   { return dragging && holder == key; }
+
         void beginDrag();
         void dragTo (double normalisedValue);
         void endDrag();
@@ -110,6 +154,8 @@ namespace likyu::editor
 
     private:
         bool read = false;
+        bool textDue = false;       // the label is not the value's yet
+        PointerKey holder;          // whose drag it is, while dragging
     };
 
     class ParamDial final : public ContinuousControl
@@ -124,10 +170,11 @@ namespace likyu::editor
 
         void paint (juce::Graphics&) override;
         void resized() override;
-        void mouseDown (const juce::MouseEvent&) override;
-        void mouseDrag (const juce::MouseEvent&) override;
 
     private:
+        void pressed (juce::Point<float> at, juce::ModifierKeys mods) override;
+        void moved (juce::Point<float> at, juce::ModifierKeys mods) override;
+
         juce::Rectangle<float> dialArea() const;
 
         bool showsWidth = false;
@@ -146,13 +193,12 @@ namespace likyu::editor
     class ParamSpanDial final : public ContinuousControl
     {
     public:
-        ParamSpanDial (Host& host, int index, juce::String label, juce::Colour accent);
+        using ContinuousControl::ContinuousControl;
 
         void refresh() override;
         void paint (juce::Graphics&) override;
         void resized() override;
-        void mouseDown (const juce::MouseEvent&) override;
-        void mouseDrag (const juce::MouseEvent&) override;
+        juce::String shownText() const override;
         void mouseDoubleClick (const juce::MouseEvent&) override;
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
@@ -163,6 +209,12 @@ namespace likyu::editor
         juce::Point<float> dotAt (bool left) const;
 
     private:
+        void pressed (juce::Point<float> at, juce::ModifierKeys mods) override;
+        void moved (juce::Point<float> at, juce::ModifierKeys mods) override;
+
+        /** The magnitude, whatever sign is typed; the parameter keeps its own. */
+        void commit (double value) override         { setMagnitude (std::abs (value)); }
+
         juce::Rectangle<float> dialArea() const;
         double limit() const;
         void setMagnitude (double magnitude);
@@ -194,10 +246,11 @@ namespace likyu::editor
 
         void paint (juce::Graphics&) override;
         void resized() override;
-        void mouseDown (const juce::MouseEvent&) override;
-        void mouseDrag (const juce::MouseEvent&) override;
 
     private:
+        void pressed (juce::Point<float> at, juce::ModifierKeys mods) override;
+        void moved (juce::Point<float> at, juce::ModifierKeys mods) override;
+
         juce::Rectangle<float> barArea() const;
 
         bool textBeside = false;
@@ -238,6 +291,7 @@ namespace likyu::editor
         void refresh() override;
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
+        std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
     private:
         juce::Rectangle<float> square() const;

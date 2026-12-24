@@ -16,6 +16,7 @@
 
 #include "Panels.h"
 
+#include "Accessibility.h"
 #include "Palette.h"
 
 #include <algorithm>
@@ -43,6 +44,7 @@ namespace likyu::editor
     TextToggle::TextToggle (juce::String textIn)
         : text (std::move (textIn))
     {
+        setTitle (text);
     }
 
     void TextToggle::setOn (bool shouldBeOn)
@@ -69,6 +71,16 @@ namespace likyu::editor
     }
 
     void TextToggle::mouseDown (const juce::MouseEvent&)
+    {
+        toggle();
+    }
+
+    std::unique_ptr<juce::AccessibilityHandler> TextToggle::createAccessibilityHandler()
+    {
+        return makeToggleHandler (*this, [this] { return on; }, [this] { toggle(); });
+    }
+
+    void TextToggle::toggle()
     {
         setOn (! on);
 
@@ -302,10 +314,64 @@ namespace likyu::editor
         if (namesIn == names && leftOutIn == leftOut && colourIn == colour)
             return;
 
+        const auto named = namesIn != names;
+        const auto changed = leftOutIn != leftOut;
+
         names = namesIn;
         leftOut = leftOutIn;
         colour = colourIn;
         repaint();
+
+        if (named)
+        {
+            cells.clear();
+
+            for (int c = 0; c < count(); ++c)
+            {
+                cells.push_back (std::make_unique<Cell> (*this, c));
+                addAndMakeVisible (*cells.back());
+            }
+
+            resized();
+        }
+
+        if (changed)
+            for (const auto& cell : cells)
+                if (auto* handler = cell->getAccessibilityHandler())
+                    handler->notifyAccessibilityEvent (juce::AccessibilityEvent::valueChanged);
+    }
+
+    void ChannelCells::resized()
+    {
+        for (int c = 0; c < static_cast<int> (cells.size()); ++c)
+            cells[static_cast<std::size_t> (c)]->setBounds (cellBounds (c));
+    }
+
+    ChannelCells::Cell::Cell (ChannelCells& cellsIn, int channelIn)
+        : cells (cellsIn), channel (channelIn)
+    {
+        setTitle ("Channel " + juce::String (cells.names[static_cast<std::size_t> (channel)]));
+        setInterceptsMouseClicks (false, false);
+    }
+
+    std::unique_ptr<juce::AccessibilityHandler> ChannelCells::Cell::createAccessibilityHandler()
+    {
+        return makeToggleHandler (*this, [this] { return cells.isIn (channel); }, [this] { cells.toggle (channel); });
+    }
+
+    void ChannelCells::toggle (int channel)
+    {
+        if (channel < 0 || channel >= count())
+            return;
+
+        leftOut ^= std::uint64_t (1) << channel;
+        repaint();
+
+        if (auto* handler = cells[static_cast<std::size_t> (channel)]->getAccessibilityHandler())
+            handler->notifyAccessibilityEvent (juce::AccessibilityEvent::valueChanged);
+
+        if (onChange != nullptr)
+            onChange (leftOut);
     }
 
     /*  Cells of 26 pixels with their names beneath where they fit; smaller,
@@ -345,7 +411,7 @@ namespace likyu::editor
         {
             const auto area = cellBounds (c);
             const auto box = area.withHeight (layout.cell).toFloat().reduced (layout.cell >= 16 ? 3.0f : 1.0f);
-            const auto in = ((leftOut >> c) & 1u) == 0;
+            const auto in = isIn (c);
 
             g.setColour (in ? colour : palette::controlTrack);
             g.fillRoundedRectangle (box, 3.0f);
@@ -368,12 +434,7 @@ namespace likyu::editor
             if (! cellBounds (c).contains (e.getPosition()))
                 continue;
 
-            leftOut ^= std::uint64_t (1) << c;
-            repaint();
-
-            if (onChange != nullptr)
-                onChange (leftOut);
-
+            toggle (c);
             return;
         }
     }
@@ -459,6 +520,15 @@ namespace likyu::editor
     {
         if (onClick != nullptr)
             onClick();
+    }
+
+    std::unique_ptr<juce::AccessibilityHandler> ChevronButton::createAccessibilityHandler()
+    {
+        return makeToggleHandler (*this, [this] { return open; }, [this]
+        {
+            if (onClick != nullptr)
+                onClick();
+        });
     }
 
     //==========================================================================

@@ -113,6 +113,14 @@ TEST_CASE ("band channels: to and from their JSON form; anything else is refused
 
     REQUIRE (core::fromVar (juce::JSON::parse ("{ \"layout\": \"L R\", \"channels\": 2, \"bands\": [ [], [], [], [], [], [], [], [], [ 0 ], [ 1 ] ] }"), read));
     CHECK_FALSE (read.any());
+    CHECK (read.worthWriting());
+
+    // A count or an index no int holds is refused before it is one: 4294967298 is not 2.
+    CHECK_FALSE (core::fromVar (juce::JSON::parse ("{ \"layout\": \"L R\", \"channels\": 4294967298, \"bands\": [ [ 1 ] ] }"), read));
+    CHECK_FALSE (core::fromVar (juce::JSON::parse ("{ \"layout\": \"L R\", \"channels\": 1e300, \"bands\": [ [ 1 ] ] }"), read));
+    CHECK_FALSE (core::fromVar (juce::JSON::parse ("{ \"layout\": \"L R\", \"channels\": -1, \"bands\": [ [ 1 ] ] }"), read));
+    REQUIRE (core::fromVar (juce::JSON::parse ("{ \"layout\": \"L R\", \"channels\": 2, \"bands\": [ [ 1e300, 4294967296, 1 ] ] }"), read));
+    CHECK (read.leftOut[0] == 0x2);
 
     const auto before = lfeApart();
     read = before;
@@ -120,6 +128,41 @@ TEST_CASE ("band channels: to and from their JSON form; anything else is refused
     CHECK_FALSE (core::fromVar (juce::JSON::parse ("{ \"layout\": \"L R\", \"channels\": 2 }"), read));
     CHECK_FALSE (core::fromVar (juce::JSON::parse ("{ \"layout\": 3, \"channels\": 2, \"bands\": [] }"), read));
     CHECK (read == before);
+}
+
+TEST_CASE ("state: the channel lists of a larger build's bands, and members this one does not know, are written back with the layout they came with")
+{
+    const auto wider = "{ \"version\": 1, \"parameters\": { \"b9_on\": 1 }, \"band_out\": { \"layout\": \"L R\", \"channels\": 2, "
+                       "\"bands\": [ [ 1 ], [], [], [], [], [], [], [], [ 0 ], [ 1 ] ], \"note\": \"kept\" } }";
+
+    core::StateChunk chunk;
+    std::vector<double> values;
+    core::BandChannels lists;
+    REQUIRE (chunk.read (wider, values, lists));
+
+    const auto bandOut = [&chunk, &values] (const core::BandChannels& l)
+    {
+        return juce::JSON::parse (chunk.write (values, l))["band_out"];
+    };
+
+    auto written = bandOut (lists);
+    REQUIRE (written["bands"].size() == 10);
+    CHECK (juce::JSON::toString (written["bands"][8], true) == "[0]");
+    CHECK (juce::JSON::toString (written["bands"][9], true) == "[1]");
+    CHECK (written["note"].toString() == "kept");
+
+    // An edit in that layout keeps them; one in another replaces every list, theirs too.
+    written = bandOut (core::withBand (lists, 0, 0, "L R", 2));
+    CHECK (written["bands"].size() == 10);
+    written = bandOut (core::withBand (lists, 0, 1, "L R C", 3));
+    CHECK (written["bands"].size() == dsp::numBands);
+    CHECK_FALSE (written.hasProperty ("note"));
+
+    // Only a surplus band leaves a channel out: still written.
+    REQUIRE (chunk.read ("{ \"version\": 1, \"parameters\": {}, \"band_out\": { \"layout\": \"L R\", \"channels\": 2, "
+                         "\"bands\": [ [], [], [], [], [], [], [], [], [ 0 ] ] } }", values, lists));
+    CHECK_FALSE (lists.any());
+    CHECK (bandOut (lists)["bands"].size() == 9);
 }
 
 TEST_CASE ("state: the band channels round trip, are not kept as an unknown field, and their fixture reads as it says; a retired link list is kept as unknown")

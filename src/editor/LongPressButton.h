@@ -39,6 +39,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
+#include <memory>
 
 namespace likyu::editor
 {
@@ -77,6 +78,10 @@ namespace likyu::editor
         void heldFor (int milliseconds);
         void release (bool onTheButton);
 
+        /** All of them at once, held long enough: a screen reader's press,
+            which is deliberate and has no length. */
+        void pressFully();
+
         bool isHeldLongEnough() const noexcept      { return ready; }
         bool isLit() const noexcept                 { return lit; }
 
@@ -84,6 +89,7 @@ namespace likyu::editor
         void mouseDown (const juce::MouseEvent&) override;
         void mouseUp (const juce::MouseEvent&) override;
         void enablementChanged() override;
+        std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
     private:
         void timerCallback() override;

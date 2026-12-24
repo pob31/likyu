@@ -28,6 +28,15 @@
     Compiled into a test executable as a source file, never into a library,
     because a replacement in a static library the linker may leave out is a
     counter that is sometimes deaf.
+
+    MALLOC AS WELL, where it can be had: JUCE's own containers and buffers
+    allocate with std::malloc, not operator new.
+      - Linux: the linker wraps malloc and its family in the test executable
+        (tests/CMakeLists.txt, --wrap), so every call from code linked into it
+        comes here. Calls inside shared libraries are not seen.
+      - Windows, Debug: the debug CRT calls a hook at every allocation.
+      - Elsewhere (macOS, Windows Release): operator new only.
+    rt::isCountingMalloc() says which it is.
 */
 
 #include <dsp/rt/RtCheck.h>
@@ -39,17 +48,87 @@
  #include <malloc.h>
 #endif
 
-namespace
+#if defined (_WIN32) && defined (_DEBUG)
+ #include <crtdbg.h>
+ #define LIKYU_CRT_HOOK 1
+#endif
+
+#if defined (LIKYU_WRAP_MALLOC)
+extern "C"
 {
-    void* allocate (std::size_t size)
+    void* __real_malloc (std::size_t);
+    void* __real_calloc (std::size_t, std::size_t);
+    void* __real_realloc (void*, std::size_t);
+    int __real_posix_memalign (void**, std::size_t, std::size_t);
+    void* __real_aligned_alloc (std::size_t, std::size_t);
+
+    void* __wrap_malloc (std::size_t);
+    void* __wrap_calloc (std::size_t, std::size_t);
+    void* __wrap_realloc (void*, std::size_t);
+    int __wrap_posix_memalign (void**, std::size_t, std::size_t);
+    void* __wrap_aligned_alloc (std::size_t, std::size_t);
+
+    void* __wrap_malloc (std::size_t size)
     {
         likyu::dsp::rt::noteAllocation();
+        return __real_malloc (size);
+    }
+
+    void* __wrap_calloc (std::size_t count, std::size_t size)
+    {
+        likyu::dsp::rt::noteAllocation();
+        return __real_calloc (count, size);
+    }
+
+    void* __wrap_realloc (void* p, std::size_t size)
+    {
+        likyu::dsp::rt::noteAllocation();
+        return __real_realloc (p, size);
+    }
+
+    int __wrap_posix_memalign (void** p, std::size_t alignment, std::size_t size)
+    {
+        likyu::dsp::rt::noteAllocation();
+        return __real_posix_memalign (p, alignment, size);
+    }
+
+    void* __wrap_aligned_alloc (std::size_t alignment, std::size_t size)
+    {
+        likyu::dsp::rt::noteAllocation();
+        return __real_aligned_alloc (alignment, size);
+    }
+}
+#endif
+
+namespace
+{
+    /** An operator new, noted here unless the malloc under it is. */
+    void noteNew() noexcept
+    {
+      #if ! defined (LIKYU_WRAP_MALLOC) && ! defined (LIKYU_CRT_HOOK)
+        likyu::dsp::rt::noteAllocation();
+      #endif
+    }
+
+  #if defined (LIKYU_CRT_HOOK)
+    int hook (int type, void*, std::size_t, int, long, const unsigned char*, int) noexcept
+    {
+        if (type != _HOOK_FREE)
+            likyu::dsp::rt::noteAllocation();
+
+        return 1;
+    }
+  #endif
+
+    void* allocate (std::size_t size)
+    {
+        noteNew();
         return std::malloc (size == 0 ? 1 : size);
     }
 
     void* allocateAligned (std::size_t size, std::size_t alignment)
     {
-        likyu::dsp::rt::noteAllocation();
+        noteNew();
 
       #if defined (_WIN32)
         return _aligned_malloc (size == 0 ? 1 : size, alignment);
@@ -78,6 +157,14 @@ namespace
         it talks to are constinit and need none. */
     const bool announced = []
     {
+      #if defined (LIKYU_CRT_HOOK)
+        _CrtSetAllocHook (hook);
+      #endif
+
+      #if defined (LIKYU_CRT_HOOK) || defined (LIKYU_WRAP_MALLOC)
+        likyu::dsp::rt::countingMalloc.store (true, std::memory_order_relaxed);
+      #endif
+
         likyu::dsp::rt::countingEnabled.store (true, std::memory_order_relaxed);
         return true;
     }();

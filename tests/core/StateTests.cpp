@@ -196,6 +196,16 @@ TEST_CASE ("state: unknown fields, at the top and among the parameters, are kept
     CHECK (written["parameters"]["global_future"].toString() == "text");
 }
 
+TEST_CASE ("state: a small number in a kept field comes back to a double's precision, not to fifteen decimals")
+{
+    core::StateChunk chunk;
+    std::vector<double> values;
+
+    REQUIRE (chunk.read (R"({ "version": 1, "future": 0.00012345678901234567, "parameters": {} })", values));
+    const auto back = static_cast<double> (juce::JSON::parse (chunk.write (values))["future"]);
+    CHECK (std::abs (back / 0.00012345678901234567 - 1.0) < 1.0e-14);
+}
+
 TEST_CASE ("state: values are clamped, choices and toggles made whole, and non-numbers take their default")
 {
     core::StateChunk chunk;

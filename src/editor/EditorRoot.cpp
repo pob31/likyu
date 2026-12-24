@@ -18,6 +18,8 @@
 
 #include "Palette.h"
 
+#include <map>
+#include <memory>
 #include <utility>
 
 namespace likyu::editor
@@ -76,8 +78,33 @@ namespace likyu::editor
         label.setMinimumHorizontalScale (0.6f);
     }
 
+    namespace
+    {
+        /*  A host sees one gesture on a parameter at a time, however many
+            hands are on it: a finger on a band's node and another on its Gain
+            dial open one between them, which ends when the last is lifted. */
+        Host withGesturesCounted (Host host)
+        {
+            const auto open = std::make_shared<std::map<int, int>>();
+
+            host.beginGesture = [open, begin = std::move (host.beginGesture)] (int index)
+            {
+                if ((*open)[index]++ == 0)
+                    begin (index);
+            };
+
+            host.endGesture = [open, end = std::move (host.endGesture)] (int index)
+            {
+                if (auto& count = (*open)[index]; count > 0 && --count == 0)
+                    end (index);
+            };
+
+            return host;
+        }
+    }
+
     EditorRoot::EditorRoot (Host hostIn)
-        : host (std::move (hostIn)),
+        : host (withGesturesCounted (std::move (hostIn))),
           global (host),
           curve (host),
           foot (host)

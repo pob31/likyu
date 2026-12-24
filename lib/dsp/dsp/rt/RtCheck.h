@@ -30,14 +30,17 @@
     call of the global operator new is a violation. The call is seen because
     the TEST EXECUTABLE replaces operator new and delete
     (tests/support/RtAllocCounter.cpp) and has each replacement call
-    noteAllocation(). A shipped plugin replaces nothing: a replaced allocator
+    noteAllocation(); on Linux, and in a Windows Debug build, it counts malloc
+    and its family too, which is what JUCE's containers call, and
+    isCountingMalloc() says so. A shipped plugin replaces nothing: a replaced allocator
     inside a plugin could reach the host's own objects (macOS coalesces weak
     definitions across loaded images), so there the hooks are never called,
     isCounting() is false, and a region costs one thread-local increment.
 
-    WHAT IT DOES NOT CATCH: locks and syscalls. Those are the Clang RTSan
-    job's (CI, preset `rtsan`), with [[clang::nonblocking]] on the entry
-    points via LIKYU_AUDIO_THREAD.
+    WHAT IT DOES NOT CATCH: locks and syscalls. In lib/dsp those are the Clang
+    RTSan job's (CI, preset `rtsan`), with [[clang::nonblocking]] on the entry
+    points via LIKYU_AUDIO_THREAD. That job builds lib/dsp alone: in the
+    processor around it (src/shims, src/core) nothing but reading finds them.
 
     A VIOLATION IS A NUMBER THAT GOES UP. Nothing is logged, thrown or
     printed from a region, here or anywhere.
@@ -65,6 +68,7 @@ namespace likyu::dsp::rt
     inline constinit std::atomic<std::uint64_t> allocationsInRegion { 0 };
     inline constinit std::atomic<std::uint64_t> regionsEntered { 0 };
     inline constinit std::atomic<bool> countingEnabled { false };
+    inline constinit std::atomic<bool> countingMalloc { false };
 
     inline thread_local constinit int regionDepth = 0;
 
@@ -77,6 +81,9 @@ namespace likyu::dsp::rt
 
     /** True once an allocator replacement has announced itself: zero then means zero. */
     inline bool isCounting() noexcept           { return countingEnabled.load (std::memory_order_relaxed); }
+
+    /** True where malloc is counted, and not operator new alone. */
+    inline bool isCountingMalloc() noexcept     { return countingMalloc.load (std::memory_order_relaxed); }
 
     inline std::uint64_t violations() noexcept  { return allocationsInRegion.load (std::memory_order_relaxed); }
     inline std::uint64_t regions() noexcept     { return regionsEntered.load (std::memory_order_relaxed); }

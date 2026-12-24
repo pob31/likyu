@@ -90,13 +90,14 @@ namespace likyu::core
         root->setProperty (versionKey, version);
         root->setProperty (parametersKey, juce::var (parameters.get()));
 
-        if (bandChannels.any())
+        if (bandChannels.worthWriting())
             root->setProperty (bandChannelsKey, toVar (bandChannels));
 
         for (const auto& kept : keptTop)
             root->setProperty (kept.name, kept.value);
 
-        return juce::JSON::toString (juce::var (root.get()), false);
+        // 0 decimals asks JUCE for as many as the number's size deserves; its default, 15, cuts a small one short.
+        return juce::JSON::toString (juce::var (root.get()), false, 0);
     }
 
     bool StateChunk::read (const juce::String& text, std::vector<double>& values)

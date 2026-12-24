@@ -65,8 +65,11 @@ namespace likyu::editor
 
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
+        std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
     private:
+        void toggle();
+
         const juce::String text;
         bool on = false;
     };
@@ -149,10 +152,30 @@ namespace likyu::editor
         /** Called with the new set when a press changes it. */
         std::function<void (std::uint64_t leftOut)> onChange;
 
+        /** A press on a channel: out of the band, or back in. */
+        void toggle (int channel);
+        bool isIn (int channel) const noexcept      { return ((leftOut >> channel) & 1u) == 0; }
+
         void paint (juce::Graphics&) override;
+        void resized() override;
         void mouseDown (const juce::MouseEvent&) override;
 
     private:
+        /** A channel as a screen reader meets it, over the cell that is
+            painted there. It takes no press of the mouse's. */
+        class Cell final : public juce::Component
+        {
+        public:
+            Cell (ChannelCells& cells, int channel);
+            std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
+
+        private:
+            ChannelCells& cells;
+            const int channel;
+        };
+
+        std::vector<std::unique_ptr<Cell>> cells;
+
         struct Grid
         {
             int columns = 1, cell = 26, row = 36;
@@ -193,9 +216,12 @@ namespace likyu::editor
     public:
         std::function<void()> onClick;
 
+        ChevronButton()                             { setTitle ("Transient times"); }
+
         void setOpen (bool shouldBeOpen);
         void paint (juce::Graphics&) override;
         void mouseDown (const juce::MouseEvent&) override;
+        std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override;
 
     private:
         bool open = false;
